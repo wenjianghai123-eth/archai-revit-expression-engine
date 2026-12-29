@@ -36,6 +36,8 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string | null;
+  wechatOpenId?: string | null;
   role: 'admin' | 'member';
   status: 'active' | 'disabled';
   createdAt: string;
@@ -45,10 +47,29 @@ export interface UserProfile {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string | null;
+  wechatOpenId?: string | null;
   role: 'admin' | 'member';
   status: 'active' | 'disabled';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicAuthConfig {
+  authMode: string;
+  wechatEnabled: boolean;
+  wechatMockEnabled: boolean;
+  passwordEnabled: boolean;
+  wechatAppId: string | null;
+  wechatRedirectUri: string | null;
+}
+
+export interface WeChatLoginUrlResponse {
+  authorizeUrl: string;
+  state: string;
+  appId: string;
+  redirectUri: string;
+  mockEnabled: boolean;
 }
 
 export interface Project {
@@ -150,7 +171,7 @@ export interface ImageAsset {
   publicUrl?: string;
   thumbnailUrl?: string;
   path?: string;
-  storageProvider?: 'local' | 'supabase';
+  storageProvider?: 'local' | 'supabase' | 's3';
   filename: string;
   mimeType: string;
   size: number;
@@ -161,6 +182,8 @@ export interface LoginResponse {
   user: AuthUser;
   accessToken: string;
   tokenType: 'Bearer';
+  isNewUser?: boolean;
+  redirectTo?: string;
 }
 
 export interface PromptTemplateInputPreview {
@@ -563,6 +586,25 @@ export async function getCurrentUser(accessToken?: string): Promise<AuthUser> {
 
 export async function loginWithPassword(input: { email: string; password: string }): Promise<LoginResponse> {
   return request<LoginResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }, null);
+}
+
+export async function getAuthConfig(): Promise<PublicAuthConfig> {
+  return request<PublicAuthConfig>('/api/auth/config', { cache: 'no-store' }, null);
+}
+
+export async function getWeChatLoginUrl(redirectTo = '/app'): Promise<WeChatLoginUrlResponse> {
+  return request<WeChatLoginUrlResponse>(
+    `/api/auth/wechat/url?redirectTo=${encodeURIComponent(redirectTo)}`,
+    { cache: 'no-store' },
+    null,
+  );
+}
+
+export async function completeWeChatLogin(input: { code: string; state: string }): Promise<LoginResponse> {
+  return request<LoginResponse>('/api/auth/wechat/callback', {
     method: 'POST',
     body: JSON.stringify(input),
   }, null);

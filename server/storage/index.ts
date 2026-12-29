@@ -1,4 +1,5 @@
 import { JsonStorageAdapter } from './jsonStorage';
+import { PostgresStorageAdapter } from './postgresStorage';
 import { SupabaseStorageAdapter } from './supabaseStorage';
 import {
   CreateGenerationJobInput,
@@ -101,7 +102,11 @@ function createStorageAdapter(): StorageAdapter {
     return new SupabaseStorageAdapter();
   }
 
-  throw new Error(`Unsupported DATA_BACKEND=${dataBackend}. Expected "json" or "supabase".`);
+  if (dataBackend === 'postgres') {
+    return new PostgresStorageAdapter();
+  }
+
+  throw new Error(`Unsupported DATA_BACKEND=${dataBackend}. Expected "json", "supabase", or "postgres".`);
 }
 
 export function ensureAppDatabase(): Promise<void> {
@@ -122,6 +127,10 @@ export function getUserProfile(id: string): Promise<UserProfile | null> {
 
 export function getUserProfileByEmail(email: string): Promise<UserProfile | null> {
   return storageAdapter.getUserProfileByEmail(email);
+}
+
+export function getUserProfileByWeChat(input: { openId: string; unionId?: string | null }): Promise<UserProfile | null> {
+  return storageAdapter.getUserProfileByWeChat(input);
 }
 
 export function createUserProfile(input: CreateUserProfileInput): Promise<UserProfile> {

@@ -226,13 +226,17 @@ function AccountPanel({
 }) {
   const roleLabel = currentUser.role === 'admin' ? '管理员' : '设计师';
   const statusLabel = currentUser.status === 'active' ? '账号正常' : '状态受限';
+  const primaryIdentity = currentUser.email?.trim() || currentUser.name?.trim() || '微信设计师';
+  const displayNickname = currentUser.email?.trim() && currentUser.name?.trim() && currentUser.name !== currentUser.email
+    ? currentUser.name.trim()
+    : null;
 
   if (collapsed) {
     return (
       <div className="mb-2 flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.04] p-2">
         <div
           className="flex flex-col items-center gap-1 text-center"
-          title={`${currentUser.email}（${roleLabel}）· ${creditError ? '额度读取失败' : `剩余算力点：${creditBalance?.balance ?? '读取中'}`}`}
+          title={`${primaryIdentity}（${roleLabel}）· ${creditError ? '额度读取失败' : `剩余算力点：${creditBalance?.balance ?? '读取中'}`}`}
         >
           <WalletCards className={`h-4 w-4 ${creditError ? 'text-amber-300' : 'text-emerald-300'}`} />
           <span className="text-[10px] font-bold text-slate-200">
@@ -257,14 +261,29 @@ function AccountPanel({
   return (
     <div className="mb-3 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="rounded-md bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-bold text-teal-200">{roleLabel}</span>
-            {currentUser.status !== 'active' ? (
-              <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">{statusLabel}</span>
+        <div className="flex min-w-0 items-start gap-2.5">
+          {currentUser.avatarUrl ? (
+            <img
+              src={currentUser.avatarUrl}
+              alt={primaryIdentity}
+              className="mt-0.5 h-8 w-8 shrink-0 rounded-full border border-white/15 object-cover"
+            />
+          ) : null}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="rounded-md bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-bold text-teal-200">{roleLabel}</span>
+              {currentUser.wechatOpenId ? (
+                <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">微信</span>
+              ) : null}
+              {currentUser.status !== 'active' ? (
+                <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">{statusLabel}</span>
+              ) : null}
+            </div>
+            {displayNickname ? (
+              <p className="mt-1 truncate text-xs font-bold text-white" title={displayNickname}>{displayNickname}</p>
             ) : null}
+            <p className={`${displayNickname ? 'mt-0.5 text-[11px] text-slate-300' : 'mt-1.5 text-xs font-bold text-white'} truncate`} title={primaryIdentity}>{primaryIdentity}</p>
           </div>
-          <p className="mt-1.5 truncate text-xs font-bold text-white" title={currentUser.email}>{currentUser.email}</p>
         </div>
         {onSignOut ? (
           <button

@@ -104,7 +104,7 @@ describe('account allocation acceptance', () => {
 
   it.each([
     ['dev', 'AUTH_MODE=dev is not allowed'],
-    ['unknown', 'AUTH_MODE must be dev or supabase'],
+    ['unknown', 'AUTH_MODE must be dev, supabase, wechat, or hybrid'],
   ])('fails startup in production when AUTH_MODE=%s', (authMode, message) => {
     const oldNodeEnv = process.env.NODE_ENV;
     const oldAuthMode = process.env.AUTH_MODE;

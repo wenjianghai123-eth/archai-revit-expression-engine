@@ -1,5 +1,6 @@
 import { getBlenderDiagnostics } from './blenderCli';
 import { getModelOptimizationQueueStatus } from './modelOptimizationService';
+import { getPostgresPool } from './storage/postgresStorage';
 import { getSupabaseAdminClient } from './supabaseAdmin';
 
 export interface SchemaHealthIssue {
@@ -12,7 +13,7 @@ export interface SchemaHealthIssue {
 
 export interface RuntimeSchemaHealthReport {
   ok: boolean;
-  backend: 'json' | 'supabase';
+  backend: 'json' | 'supabase' | 'postgres';
   checkedAt: string;
   issues: SchemaHealthIssue[];
 }
@@ -79,12 +80,66 @@ const SUPABASE_SCHEMA_PROBES: readonly SchemaProbe[] = [
   },
 ];
 
+const POSTGRES_SCHEMA_PROBES: readonly SchemaProbe[] = [
+  {
+    area: 'profiles.wechat_and_password',
+    table: 'profiles',
+    columns: 'id,email,name,wechat_openid,wechat_unionid,password_hash,role,status',
+    severity: 'error',
+    migration: 'db/postgres/001_standalone_schema.sql',
+  },
+  {
+    area: 'generation_jobs.billing_and_worker',
+    table: 'generation_jobs',
+    columns: 'id,credit_cost,credit_refunded,idempotency_key,lease_owner',
+    severity: 'error',
+    migration: 'db/postgres/001_standalone_schema.sql',
+  },
+  {
+    area: 'credits.tables',
+    table: 'credit_transactions',
+    columns: 'id,user_id,type,amount,balance_after',
+    severity: 'error',
+    migration: 'db/postgres/001_standalone_schema.sql',
+  },
+  {
+    area: 'model_assets.optimization',
+    table: 'model_assets',
+    columns: 'id,preview_url,optimized_url,metadata',
+    severity: 'warning',
+    migration: 'db/postgres/001_standalone_schema.sql',
+  },
+  {
+    area: 'share_feedback.table',
+    table: 'share_feedback',
+    columns: 'id,project_id,generation_id,decision,comment',
+    severity: 'warning',
+    migration: 'db/postgres/001_standalone_schema.sql',
+  },
+];
+
+const POSTGRES_REQUIRED_FUNCTIONS = [
+  'adjust_credits_atomic',
+  'claim_generation_job',
+  'renew_generation_job_lease',
+  'refund_generation_job_once',
+] as const;
+
 export async function checkRuntimeSchemaHealth(): Promise<RuntimeSchemaHealthReport> {
-  const backend = (process.env.DATA_BACKEND || 'json') === 'supabase' ? 'supabase' : 'json';
+  const rawBackend = process.env.DATA_BACKEND || 'json';
+  const backend: RuntimeSchemaHealthReport['backend'] = rawBackend === 'supabase'
+    ? 'supabase'
+    : rawBackend === 'postgres'
+      ? 'postgres'
+      : 'json';
   const checkedAt = new Date().toISOString();
 
-  if (backend !== 'supabase') {
+  if (backend === 'json') {
     return { ok: true, backend: 'json', checkedAt, issues: [] };
+  }
+
+  if (backend === 'postgres') {
+    return checkPostgresSchemaHealth(checkedAt);
   }
 
   const issues: SchemaHealthIssue[] = [];
@@ -130,6 +185,72 @@ export async function checkRuntimeSchemaHealth(): Promise<RuntimeSchemaHealthRep
   return {
     ok: !hasBlockingError,
     backend: 'supabase',
+    checkedAt,
+    issues,
+  };
+}
+
+async function checkPostgresSchemaHealth(checkedAt: string): Promise<RuntimeSchemaHealthReport> {
+  const issues: SchemaHealthIssue[] = [];
+  let pool: ReturnType<typeof getPostgresPool>;
+  try {
+    pool = getPostgresPool();
+  } catch (error) {
+    issues.push({
+      area: 'postgres.connection',
+      severity: 'error',
+      message: error instanceof Error ? error.message : 'PostgreSQL connection pool initialization failed.',
+      migration: 'db/postgres/001_standalone_schema.sql',
+    });
+    return { ok: false, backend: 'postgres', checkedAt, issues };
+  }
+
+  for (const probe of POSTGRES_SCHEMA_PROBES) {
+    try {
+      await pool.query(`select ${probe.columns} from public.${probe.table} limit 1`);
+    } catch (error) {
+      const pgError = error as { code?: string; message?: string };
+      issues.push({
+        area: probe.area,
+        severity: probe.severity,
+        code: pgError.code,
+        message: pgError.message || String(error),
+        migration: probe.migration,
+      });
+    }
+  }
+
+  try {
+    const res = await pool.query<{ proname: string }>(
+      `select proname from pg_proc p
+       join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and proname = any($1::text[])`,
+      [Array.from(POSTGRES_REQUIRED_FUNCTIONS)],
+    );
+    const present = new Set(res.rows.map(row => row.proname));
+    for (const fnName of POSTGRES_REQUIRED_FUNCTIONS) {
+      if (!present.has(fnName)) {
+        issues.push({
+          area: `postgres.function.${fnName}`,
+          severity: 'error',
+          message: `缺少必需的 PostgreSQL 原子函数 public.${fnName}。`,
+          migration: 'db/postgres/001_standalone_schema.sql',
+        });
+      }
+    }
+  } catch (error) {
+    issues.push({
+      area: 'postgres.functions',
+      severity: 'error',
+      message: error instanceof Error ? error.message : String(error),
+      migration: 'db/postgres/001_standalone_schema.sql',
+    });
+  }
+
+  const hasBlockingError = issues.some(issue => issue.severity === 'error');
+  return {
+    ok: !hasBlockingError,
+    backend: 'postgres',
     checkedAt,
     issues,
   };

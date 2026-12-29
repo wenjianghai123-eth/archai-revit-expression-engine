@@ -253,6 +253,10 @@ type UserProfileRow = {
   id: string;
   email: string;
   name: string;
+  avatar_url?: string | null;
+  wechat_openid?: string | null;
+  wechat_unionid?: string | null;
+  password_hash?: string | null;
   role: UserProfile['role'];
   status: UserProfile['status'];
   created_at: string;
@@ -359,6 +363,35 @@ export class SupabaseStorageAdapter implements StorageAdapter {
       .maybeSingle();
     assertNoSupabaseError(error, 'reading user profile by email');
     return data ? mapUserProfileRow(data as UserProfileRow) : null;
+  }
+
+  async getUserProfileByWeChat(input: { openId: string; unionId?: string | null }): Promise<UserProfile | null> {
+    if (input.unionId?.trim()) {
+      const byUnion = await this.client
+        .from('profiles')
+        .select('*')
+        .eq('wechat_unionid', input.unionId.trim())
+        .maybeSingle();
+      if (!byUnion.error && byUnion.data) {
+        return mapUserProfileRow(byUnion.data as UserProfileRow);
+      }
+      if (byUnion.error && !isSupabaseSchemaMismatch(byUnion.error)) {
+        assertNoSupabaseError(byUnion.error, 'reading user profile by wechat unionid');
+      }
+    }
+
+    const openId = input.openId.trim();
+    if (!openId) return null;
+    const byOpen = await this.client
+      .from('profiles')
+      .select('*')
+      .eq('wechat_openid', openId)
+      .maybeSingle();
+    if (byOpen.error && isSupabaseSchemaMismatch(byOpen.error)) {
+      return null;
+    }
+    assertNoSupabaseError(byOpen.error, 'reading user profile by wechat openid');
+    return byOpen.data ? mapUserProfileRow(byOpen.data as UserProfileRow) : null;
   }
 
   async createUserProfile(input: CreateUserProfileInput): Promise<UserProfile> {
@@ -1349,6 +1382,10 @@ function mapUserProfileRow(row: UserProfileRow): UserProfile {
     id: row.id,
     email: row.email,
     name: row.name,
+    avatarUrl: row.avatar_url ?? null,
+    wechatOpenId: row.wechat_openid ?? null,
+    wechatUnionId: row.wechat_unionid ?? null,
+    passwordHash: row.password_hash ?? null,
     role: row.role,
     status: row.status,
     createdAt: row.created_at,

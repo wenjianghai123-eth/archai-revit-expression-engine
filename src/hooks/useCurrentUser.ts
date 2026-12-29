@@ -1,7 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AuthUser, getCurrentUser, loginWithPassword } from '../lib/api';
+import {
+  AuthUser,
+  completeWeChatLogin,
+  getAuthConfig,
+  getCurrentUser,
+  getWeChatLoginUrl,
+  loginWithPassword,
+  type PublicAuthConfig,
+} from '../lib/api';
 import { clearAuthSession, getAccessToken, readStoredAuthUser, saveAuthSession } from '../lib/authToken';
 import { getConfiguredApiBaseUrl } from '../lib/apiBaseUrl';
+
+const DEFAULT_AUTH_CONFIG: PublicAuthConfig = {
+  authMode: 'hybrid',
+  wechatEnabled: false,
+  wechatMockEnabled: false,
+  passwordEnabled: true,
+  wechatAppId: null,
+  wechatRedirectUri: null,
+};
 
 export function useCurrentUser() {
   const [user, setUser] = useState<AuthUser | null>(() => readStoredAuthUser());
@@ -9,10 +26,63 @@ export function useCurrentUser() {
   const [error, setError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [authConfig, setAuthConfig] = useState<PublicAuthConfig>(DEFAULT_AUTH_CONFIG);
+
+  const loadAuthConfig = useCallback(async () => {
+    try {
+      const config = await getAuthConfig();
+      setAuthConfig(config);
+    } catch {
+      setAuthConfig(DEFAULT_AUTH_CONFIG);
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+
+    // 优先检测微信开放平台 OAuth2 扫码回调参数 (?code=...&state=...)
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('code')?.trim();
+      const state = params.get('state')?.trim();
+      if (code && state) {
+        setIsSigningIn(true);
+        setAuthMessage('正在验证微信扫码授权，请稍候...');
+        try {
+          const login = await completeWeChatLogin({ code, state });
+          saveAuthSession(login.accessToken, login.user);
+          const currentUser = await getCurrentUser(login.accessToken);
+          saveAuthSession(login.accessToken, currentUser);
+          setUser(currentUser);
+          setAuthMessage(login.isNewUser ? '微信首次登录成功，已自动开通设计师账号并赠送体验算力点。' : null);
+
+          // 立即清理地址栏中的一次性授权 code/state，防止刷新重复兑换
+          params.delete('code');
+          params.delete('state');
+          const nextSearch = params.toString();
+          const targetPath = window.location.pathname === '/auth/wechat/callback'
+            ? (login.redirectTo || '/app')
+            : window.location.pathname;
+          window.history.replaceState({}, '', `${targetPath}${nextSearch ? `?${nextSearch}` : ''}`);
+          setIsSigningIn(false);
+          setIsLoading(false);
+          return;
+        } catch (err) {
+          setUser(null);
+          setAuthMessage(null);
+          setError(readAuthErrorMessage(err, '微信扫码登录失败，请重新扫码。'));
+          params.delete('code');
+          params.delete('state');
+          const nextSearch = params.toString();
+          const fallbackPath = window.location.pathname === '/auth/wechat/callback' ? '/app' : window.location.pathname;
+          window.history.replaceState({}, '', `${fallbackPath}${nextSearch ? `?${nextSearch}` : ''}`);
+          setIsSigningIn(false);
+          setIsLoading(false);
+          return;
+        }
+      }
+    }
 
     const accessToken = getAccessToken();
     if (!accessToken) {
@@ -59,13 +129,6 @@ export function useCurrentUser() {
       }
 
       saveAuthSession(login.accessToken, login.user);
-
-      if (import.meta.env.DEV) {
-        console.debug('[auth] verify /api/me', {
-          hasToken: Boolean(getAccessToken()),
-        });
-      }
-
       const currentUser = await getCurrentUser(login.accessToken);
       saveAuthSession(login.accessToken, currentUser);
       setUser(currentUser);
@@ -79,16 +142,59 @@ export function useCurrentUser() {
     }
   }, []);
 
+  const startWeChatLogin = useCallback(async () => {
+    setIsSigningIn(true);
+    setError(null);
+    setAuthMessage('正在跳转微信安全扫码登录...');
+    try {
+      const targetPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')
+        ? '/admin'
+        : '/app';
+      const result = await getWeChatLoginUrl(targetPath);
+      if (typeof window !== 'undefined') {
+        window.location.href = result.authorizeUrl;
+      }
+    } catch (err) {
+      setAuthMessage(null);
+      setError(readAuthErrorMessage(err, '无法启动微信扫码登录，请检查微信开放平台配置。'));
+      setIsSigningIn(false);
+    }
+  }, []);
+
+  const signInWithWeChatMock = useCallback(async () => {
+    setIsSigningIn(true);
+    setIsLoading(true);
+    setError(null);
+    setAuthMessage('正在执行本地模拟微信扫码登录...');
+    try {
+      const { state } = await getWeChatLoginUrl('/app');
+      const login = await completeWeChatLogin({ code: 'mock_designer', state });
+      saveAuthSession(login.accessToken, login.user);
+      const currentUser = await getCurrentUser(login.accessToken);
+      saveAuthSession(login.accessToken, currentUser);
+      setUser(currentUser);
+      setAuthMessage(null);
+    } catch (err) {
+      setUser(null);
+      setAuthMessage(null);
+      setError(readAuthErrorMessage(err, '本地模拟微信登录失败。'));
+    } finally {
+      setIsSigningIn(false);
+      setIsLoading(false);
+    }
+  }, []);
+
   const signOut = useCallback(async () => {
     clearAuthSession();
     setUser(null);
     setAuthMessage(null);
     setIsLoading(false);
-  }, [refresh]);
+  }, []);
 
   useEffect(() => {
+    void loadAuthConfig();
     void refresh();
-  }, [refresh]);
+  }, [loadAuthConfig, refresh]);
 
   return {
     user,
@@ -96,9 +202,12 @@ export function useCurrentUser() {
     error,
     isSigningIn,
     authMessage,
+    authConfig,
     isAuthConfigured: isAuthConfigured(),
     refresh,
     signInWithEmail,
+    startWeChatLogin,
+    signInWithWeChatMock,
     signOut,
   };
 }
@@ -116,6 +225,12 @@ function readAuthErrorMessage(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : String(error || '');
   if (/AUTH_LOGIN_FAILED|账号或密码错误|invalid login credentials|invalid email or password|email not confirmed|invalid credentials/iu.test(message)) {
     return '账号或密码错误';
+  }
+  if (/WECHAT_STATE_INVALID/iu.test(message)) {
+    return '微信扫码登录状态已过期，请重新扫码。';
+  }
+  if (/WECHAT_AUTH_NOT_CONFIGURED/iu.test(message)) {
+    return '微信开放平台网站应用参数尚未配置完成，请管理员先填写 AppID / AppSecret / 回调地址。';
   }
   if (/API_ROUTE_NOT_FOUND|接口地址不存在/iu.test(message)) {
     return '接口地址不存在，请检查前后端 API 路径或后端部署配置。';

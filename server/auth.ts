@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { createRequire } from 'node:module';
 import type { JwtPayload, SignOptions } from 'jsonwebtoken';
 import type jsonwebtoken from 'jsonwebtoken';
+import type { UserProfile } from './storage/types';
 
 const require = createRequire(import.meta.url);
 const jwt = require('jsonwebtoken') as typeof jsonwebtoken;
@@ -10,6 +11,8 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string | null;
+  wechatOpenId?: string | null;
   role: 'admin' | 'member';
   status: 'active' | 'disabled';
   createdAt: string;
@@ -21,12 +24,13 @@ export const devAuthUser: AuthUser = {
   id: DEV_AUTH_USER_ID,
   email: 'dev@archai.local',
   name: 'ArchAI Dev User',
+  avatarUrl: null,
   role: 'admin',
   status: 'active',
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
-export type AuthMode = 'dev' | 'supabase';
+export type AuthMode = 'dev' | 'supabase' | 'wechat' | 'hybrid';
 
 type AuthFailure = { status: 401 | 403; message: string; code: string };
 type RequestWithUser = Request & { authUser?: AuthUser; authFailure?: AuthFailure };
@@ -36,6 +40,11 @@ interface AuthTokenPayload extends JwtPayload {
   userId: string;
   email: string;
   role: AuthUser['role'];
+}
+
+export function toPublicUserProfile(profile: UserProfile): UserProfile {
+  const { passwordHash: _omitted, ...safeProfile } = profile;
+  return safeProfile;
 }
 
 export async function attachAuthUser(req: Request, _res: Response, next: NextFunction): Promise<void> {
@@ -127,7 +136,9 @@ export async function attachAuthUser(req: Request, _res: Response, next: NextFun
     (req as RequestWithUser).authUser = {
       id: profile.id,
       email: profile.email || payload.email || '',
-      name: profile.name || payload.email || 'ArchAI User',
+      name: profile.name || profile.email || payload.email || 'ArchAI User',
+      avatarUrl: profile.avatarUrl ?? null,
+      wechatOpenId: profile.wechatOpenId ?? null,
       role: profile.role,
       status: profile.status,
       createdAt: profile.createdAt,
@@ -179,7 +190,9 @@ export function getRequiredCurrentUser(req: Request): AuthUser {
 
 export function readAuthMode(): AuthMode | null {
   const authMode = process.env.AUTH_MODE || 'dev';
-  if (authMode === 'dev' || authMode === 'supabase') return authMode;
+  if (authMode === 'dev' || authMode === 'supabase' || authMode === 'wechat' || authMode === 'hybrid') {
+    return authMode;
+  }
   return null;
 }
 
@@ -197,7 +210,7 @@ export function signAuthToken(user: AuthUser): string {
     {
       sub: user.id,
       userId: user.id,
-      email: user.email,
+      email: user.email || '',
       role: user.role,
     },
     readJwtSecret(),
@@ -234,4 +247,3 @@ function isAuthTokenPayload(value: string | JwtPayload): value is AuthTokenPaylo
     && typeof value.email === 'string'
     && (value.role === 'admin' || value.role === 'member');
 }
-

@@ -88,12 +88,16 @@ export class JsonStorageAdapter implements StorageAdapter {
     return getUserProfileByEmail(email);
   }
 
+  getUserProfileByWeChat(input: { openId: string; unionId?: string | null }): Promise<UserProfile | null> {
+    return getUserProfileByWeChat(input);
+  }
+
   createUserProfile(input: CreateUserProfileInput): Promise<UserProfile> {
-    return createUserProfile(input);
+    return runAtomicMutation(() => createUserProfile(input));
   }
 
   updateUserProfile(id: string, input: UpdateUserProfileInput): Promise<UserProfile | null> {
-    return updateUserProfile(id, input);
+    return runAtomicMutation(() => updateUserProfile(id, input));
   }
 
   listProjects(userId: string): Promise<Project[]> {
@@ -101,7 +105,7 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createProject(input: CreateProjectInput): Promise<Project> {
-    return createProject(input);
+    return runAtomicMutation(() => createProject(input));
   }
 
   getProject(id: string, userId?: string): Promise<Project | null> {
@@ -109,11 +113,11 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   updateProject(id: string, userId: string, input: UpdateProjectInput): Promise<Project | null> {
-    return updateProject(id, userId, input);
+    return runAtomicMutation(() => updateProject(id, userId, input));
   }
 
   softDeleteProject(id: string, userId: string): Promise<Project | null> {
-    return softDeleteProject(id, userId);
+    return runAtomicMutation(() => softDeleteProject(id, userId));
   }
 
   listProjectGenerations(projectId: string, userId: string): Promise<GenerationRecord[]> {
@@ -121,7 +125,7 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createGenerationRecord(input: CreateGenerationRecordInput): Promise<GenerationRecord | null> {
-    return createGenerationRecord(input);
+    return runAtomicMutation(() => createGenerationRecord(input));
   }
 
   listGenerationResults(jobId: string, userId?: string): Promise<GenerationResult[]> {
@@ -129,15 +133,15 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createGenerationResult(input: CreateGenerationResultInput): Promise<GenerationResult | null> {
-    return createGenerationResult(input);
+    return runAtomicMutation(() => createGenerationResult(input));
   }
 
   updateGenerationResult(id: string, userId: string, input: UpdateGenerationResultInput): Promise<GenerationResult | null> {
-    return updateGenerationResult(id, userId, input);
+    return runAtomicMutation(() => updateGenerationResult(id, userId, input));
   }
 
   createGenerationJob(input: CreateGenerationJobInput): Promise<GenerationJob | null> {
-    return createGenerationJob(input);
+    return runAtomicMutation(() => createGenerationJob(input));
   }
 
   getGenerationJob(id: string, userId?: string): Promise<GenerationJob | null> {
@@ -165,15 +169,15 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   updateGenerationJob(id: string, input: UpdateGenerationJobInput): Promise<GenerationJob | null> {
-    return updateGenerationJob(id, input);
+    return runAtomicMutation(() => updateGenerationJob(id, input));
   }
 
   cancelGenerationJob(id: string, userId?: string): Promise<GenerationJob | null> {
-    return cancelGenerationJob(id, userId);
+    return runAtomicMutation(() => cancelGenerationJob(id, userId));
   }
 
   createImageAsset(input: CreateImageAssetInput): Promise<ImageAsset> {
-    return createImageAsset(input);
+    return runAtomicMutation(() => createImageAsset(input));
   }
 
   getImageAsset(id: string, userId?: string): Promise<ImageAsset | null> {
@@ -184,26 +188,26 @@ export class JsonStorageAdapter implements StorageAdapter {
     return listImageAssets(userId, limit);
   }
 
-  createFloorPlanRegionSet(input: CreateFloorPlanRegionSetInput) { return createFloorPlanRegionSet(input); }
+  createFloorPlanRegionSet(input: CreateFloorPlanRegionSetInput) { return runAtomicMutation(() => createFloorPlanRegionSet(input)); }
   getFloorPlanRegionSet(id: string, userId: string) { return getFloorPlanRegionSet(id, userId); }
   getLatestFloorPlanRegionSet(sourceAssetId: string, userId: string) { return getLatestFloorPlanRegionSet(sourceAssetId, userId); }
-  updateFloorPlanRegionSet(id: string, userId: string, input: { regions?: FloorPlanRegion[]; autoRegions?: FloorPlanRegion[]; overlayAssetId?: string | null; overlayUrl?: string | null; status?: FloorPlanRegionSet['status']; confirmedAt?: string | null; lockedAt?: string | null }) { return updateFloorPlanRegionSet(id, userId, input); }
+  updateFloorPlanRegionSet(id: string, userId: string, input: { regions?: FloorPlanRegion[]; autoRegions?: FloorPlanRegion[]; overlayAssetId?: string | null; overlayUrl?: string | null; status?: FloorPlanRegionSet['status']; confirmedAt?: string | null; lockedAt?: string | null }) { return runAtomicMutation(() => updateFloorPlanRegionSet(id, userId, input)); }
   listFloorPlanRegionMaterials(regionSetId: string, userId: string) { return listFloorPlanRegionMaterials(regionSetId, userId); }
-  saveFloorPlanRegionMaterials(regionSetId: string, userId: string, materials: SaveFloorPlanRegionMaterialInput[]) { return saveFloorPlanRegionMaterials(regionSetId, userId, materials); }
+  saveFloorPlanRegionMaterials(regionSetId: string, userId: string, materials: SaveFloorPlanRegionMaterialInput[]) { return runAtomicMutation(() => saveFloorPlanRegionMaterials(regionSetId, userId, materials)); }
 
-  createEditSession(input: CreateEditSessionInput, sourceAsset: ImageAsset) { return createEditSession(input, sourceAsset); }
+  createEditSession(input: CreateEditSessionInput, sourceAsset: ImageAsset) { return runAtomicMutation(() => createEditSession(input, sourceAsset)); }
   listEditSessions(userId: string, projectId?: string | null) { return listEditSessions(userId, projectId); }
   getEditSession(id: string, userId: string) { return getEditSession(id, userId); }
-  updateEditSession(id: string, userId: string, input: Partial<Pick<EditSession, 'currentVersionId' | 'primaryVersionId' | 'finalVersionId' | 'status' | 'title'>>) { return updateEditSession(id, userId, input); }
+  updateEditSession(id: string, userId: string, input: Partial<Pick<EditSession, 'currentVersionId' | 'primaryVersionId' | 'finalVersionId' | 'status' | 'title'>>) { return runAtomicMutation(() => updateEditSession(id, userId, input)); }
   listAssetVersions(sessionId: string, userId: string) { return listAssetVersions(sessionId, userId); }
   getAssetVersion(id: string, sessionId: string, userId: string) { return getAssetVersion(id, sessionId, userId); }
-  createAssetVersion(input: CreateAssetVersionInput) { return createAssetVersion(input); }
-  updateAssetVersion(id: string, sessionId: string, userId: string, input: Partial<Pick<AssetVersion, 'displayName' | 'note' | 'exportedAt'>>) { return updateAssetVersion(id, sessionId, userId, input); }
-  createEditMessage(input: CreateEditMessageInput) { return createEditMessage(input); }
+  createAssetVersion(input: CreateAssetVersionInput) { return runAtomicMutation(() => createAssetVersion(input)); }
+  updateAssetVersion(id: string, sessionId: string, userId: string, input: Partial<Pick<AssetVersion, 'displayName' | 'note' | 'exportedAt'>>) { return runAtomicMutation(() => updateAssetVersion(id, sessionId, userId, input)); }
+  createEditMessage(input: CreateEditMessageInput) { return runAtomicMutation(() => createEditMessage(input)); }
   getEditMessage(id: string) { return getEditMessage(id); }
   getEditMessageByClientRequest(sessionId: string, clientRequestId: string) { return getEditMessageByClientRequest(sessionId, clientRequestId); }
   listEditMessages(sessionId: string, userId: string) { return listEditMessages(sessionId, userId); }
-  updateEditMessage(id: string, input: Partial<Pick<EditMessage, 'outputVersionId' | 'generationJobId' | 'status' | 'errorCode' | 'errorMessage'>>) { return updateEditMessage(id, input); }
+  updateEditMessage(id: string, input: Partial<Pick<EditMessage, 'outputVersionId' | 'generationJobId' | 'status' | 'errorCode' | 'errorMessage'>>) { return runAtomicMutation(() => updateEditMessage(id, input)); }
 
   listPromptTemplates(filters?: PromptTemplateFilters): Promise<PromptTemplateRecord[]> {
     return listPromptTemplates(filters);
@@ -214,11 +218,11 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createPromptTemplate(input: CreatePromptTemplateInput): Promise<PromptTemplateRecord> {
-    return createPromptTemplate(input);
+    return runAtomicMutation(() => createPromptTemplate(input));
   }
 
   deletePromptTemplate(id: string): Promise<PromptTemplateRecord | null> {
-    return deletePromptTemplate(id);
+    return runAtomicMutation(() => deletePromptTemplate(id));
   }
 
   listModelAssets(userId: string): Promise<ModelAsset[]> {
@@ -230,19 +234,19 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createModelAsset(input: CreateModelAssetInput): Promise<ModelAsset> {
-    return createModelAsset(input);
+    return runAtomicMutation(() => createModelAsset(input));
   }
 
   updateModelAsset(id: string, input: UpdateModelAssetInput): Promise<ModelAsset | null> {
-    return updateModelAsset(id, input);
+    return runAtomicMutation(() => updateModelAsset(id, input));
   }
 
   deleteModelAsset(id: string, userId: string): Promise<ModelAsset | null> {
-    return deleteModelAsset(id, userId);
+    return runAtomicMutation(() => deleteModelAsset(id, userId));
   }
 
   createShareLink(input: CreateShareLinkInput): Promise<ShareLink | null> {
-    return createShareLink(input);
+    return runAtomicMutation(() => createShareLink(input));
   }
 
   listProjectShareLinks(projectId: string, userId: string): Promise<ShareLink[]> {
@@ -254,7 +258,7 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   revokeShareLink(projectId: string, userId: string, shareLinkId: string): Promise<ShareLink | null> {
-    return revokeShareLink(projectId, userId, shareLinkId);
+    return runAtomicMutation(() => revokeShareLink(projectId, userId, shareLinkId));
   }
 
   listShareFeedback(projectId: string): Promise<ShareFeedback[]> {
@@ -262,7 +266,7 @@ export class JsonStorageAdapter implements StorageAdapter {
   }
 
   createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback> {
-    return createShareFeedback(input);
+    return runAtomicMutation(() => createShareFeedback(input));
   }
 
   getCreditBalance(userId: string): Promise<CreditBalance> {
@@ -323,7 +327,20 @@ async function getUserProfile(id: string): Promise<UserProfile | null> {
 async function getUserProfileByEmail(email: string): Promise<UserProfile | null> {
   const db = await readDatabase();
   const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail) return null;
   return db.profiles.find(profile => profile.email.toLowerCase() === normalizedEmail) ?? null;
+}
+
+async function getUserProfileByWeChat(input: { openId: string; unionId?: string | null }): Promise<UserProfile | null> {
+  const db = await readDatabase();
+  const unionId = input.unionId?.trim();
+  if (unionId) {
+    const byUnion = db.profiles.find(profile => profile.wechatUnionId === unionId);
+    if (byUnion) return byUnion;
+  }
+  const openId = input.openId.trim();
+  if (!openId) return null;
+  return db.profiles.find(profile => profile.wechatOpenId === openId) ?? null;
 }
 
 async function createUserProfile(input: CreateUserProfileInput): Promise<UserProfile> {
@@ -334,6 +351,10 @@ async function createUserProfile(input: CreateUserProfileInput): Promise<UserPro
   if (existing) {
     existing.email = input.email.trim().toLowerCase();
     existing.name = input.name.trim();
+    if (input.avatarUrl !== undefined) existing.avatarUrl = input.avatarUrl;
+    if (input.wechatOpenId !== undefined) existing.wechatOpenId = input.wechatOpenId;
+    if (input.wechatUnionId !== undefined) existing.wechatUnionId = input.wechatUnionId;
+    if (input.passwordHash !== undefined) existing.passwordHash = input.passwordHash;
     existing.role = input.role ?? existing.role;
     existing.status = input.status ?? existing.status;
     existing.updatedAt = now;
@@ -345,6 +366,10 @@ async function createUserProfile(input: CreateUserProfileInput): Promise<UserPro
     id: input.id,
     email: input.email.trim().toLowerCase(),
     name: input.name.trim(),
+    avatarUrl: input.avatarUrl ?? null,
+    wechatOpenId: input.wechatOpenId ?? null,
+    wechatUnionId: input.wechatUnionId ?? null,
+    passwordHash: input.passwordHash ?? null,
     role: input.role ?? 'member',
     status: input.status ?? 'active',
     createdAt: now,
@@ -363,6 +388,10 @@ async function updateUserProfile(id: string, input: UpdateUserProfileInput): Pro
 
   if (input.email !== undefined) profile.email = input.email.trim().toLowerCase();
   if (input.name !== undefined) profile.name = input.name.trim();
+  if (input.avatarUrl !== undefined) profile.avatarUrl = input.avatarUrl;
+  if (input.wechatOpenId !== undefined) profile.wechatOpenId = input.wechatOpenId;
+  if (input.wechatUnionId !== undefined) profile.wechatUnionId = input.wechatUnionId;
+  if (input.passwordHash !== undefined) profile.passwordHash = input.passwordHash;
   if (input.role !== undefined) profile.role = input.role;
   if (input.status !== undefined) profile.status = input.status;
   profile.updatedAt = new Date().toISOString();

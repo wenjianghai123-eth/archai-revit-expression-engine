@@ -328,7 +328,7 @@ describe('admin user management', () => {
     process.env.AUTH_MODE = 'unknown';
 
     try {
-      expect(() => validateAuthEnvironment()).toThrow('AUTH_MODE must be dev or supabase');
+      expect(() => validateAuthEnvironment()).toThrow('AUTH_MODE must be dev, supabase, wechat, or hybrid');
     } finally {
       restoreEnv('AUTH_MODE', oldAuthMode);
     }

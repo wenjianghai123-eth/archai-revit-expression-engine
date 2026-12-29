@@ -262,7 +262,7 @@ export interface ImageAsset {
   publicUrl?: string;
   thumbnailUrl?: string;
   path?: string;
-  storageProvider?: 'local' | 'supabase';
+  storageProvider?: 'local' | 'supabase' | 's3';
   filename: string;
   mimeType: string;
   size: number;
@@ -572,6 +572,10 @@ export interface UserProfile {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string | null;
+  wechatOpenId?: string | null;
+  wechatUnionId?: string | null;
+  passwordHash?: string | null;
   role: 'admin' | 'member';
   status: 'active' | 'disabled';
   createdAt: string;
@@ -621,11 +625,17 @@ export type CreateUserProfileInput = {
   id: string;
   email: string;
   name: string;
+  avatarUrl?: string | null;
+  wechatOpenId?: string | null;
+  wechatUnionId?: string | null;
+  passwordHash?: string | null;
   role?: UserProfile['role'];
   status?: UserProfile['status'];
 };
 
-export type UpdateUserProfileInput = Partial<Pick<UserProfile, 'email' | 'name' | 'role' | 'status'>>;
+export type UpdateUserProfileInput = Partial<
+  Pick<UserProfile, 'email' | 'name' | 'avatarUrl' | 'wechatOpenId' | 'wechatUnionId' | 'passwordHash' | 'role' | 'status'>
+>;
 
 export type CreateProjectInput = {
   userId: string;
@@ -828,6 +838,7 @@ export interface StorageAdapter {
   listUserProfiles(): Promise<UserProfile[]>;
   getUserProfile(id: string): Promise<UserProfile | null>;
   getUserProfileByEmail(email: string): Promise<UserProfile | null>;
+  getUserProfileByWeChat(input: { openId: string; unionId?: string | null }): Promise<UserProfile | null>;
   createUserProfile(input: CreateUserProfileInput): Promise<UserProfile>;
   updateUserProfile(id: string, input: UpdateUserProfileInput): Promise<UserProfile | null>;
 

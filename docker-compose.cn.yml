@@ -1,0 +1,93 @@
+# ============================================================================
+# ArchAI Expression Engine / 烛照AI — 中国大陆云中立 Docker Compose
+#
+# 模式 A（推荐生产：外部云 PostgreSQL + 外部 S3 兼容对象存储）：
+#   配置 .env 中的 DATABASE_URL 与 S3_*，执行：
+#     docker compose -f docker-compose.cn.yml up -d --build
+#
+# 模式 B（尚未购买云数据库/对象存储，单机一键全套体验：内置 PG 16 + MinIO）：
+#   执行：
+#     docker compose -f docker-compose.cn.yml --profile local-infra up -d --build
+# ============================================================================
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: archai-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      GENERATION_WORKER_MODE: external
+    volumes:
+      - archai_uploads:/app/uploads
+    expose:
+      - "8787"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: archai-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      GENERATION_WORKER_MODE: external
+    command: ["npm", "run", "start:worker"]
+    volumes:
+      - archai_uploads:/app/uploads
+    depends_on:
+      - api
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: archai-nginx
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx.cn.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+
+  # 以下两个服务仅在使用 --profile local-infra 时启动（用于无云账号阶段或内网自建）
+  postgres:
+    image: postgres:16-alpine
+    container_name: archai-postgres
+    profiles: ["local-infra"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-archai}
+      POSTGRES_USER: ${POSTGRES_USER:-archai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-archai_dev_password_change_me}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - archai_pgdata:/var/lib/postgresql/data
+      - ./db/postgres/001_standalone_schema.sql:/docker-entrypoint-initdb.d/001_standalone_schema.sql:ro
+
+  minio:
+    image: minio/minio:latest
+    container_name: archai-minio
+    profiles: ["local-infra"]
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-archai_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-archai_minio_secret_change_me}
+    ports:
+      - "9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - archai_minio_data:/data
+
+volumes:
+  archai_uploads:
+  archai_pgdata:
+  archai_minio_data:
