@@ -115,44 +115,71 @@ export function createApiYiNanoBanana2Provider(options: ApiYiProviderOptions = {
         });
       }
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      let response: Response;
-      try {
-        response = await (fetchImpl || fetch)(requestUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            'X-Request-ID': requestId,
-          },
-          body: JSON.stringify({
-            contents: [{ parts }],
-            generationConfig: {
-              responseModalities: ['IMAGE'],
-              imageConfig: {
-                aspectRatio,
-                imageSize,
-              },
-              thinkingConfig: {
-                thinkingLevel: 'minimal',
-                includeThoughts: false,
-              },
+      const sendGenerateRequest = async (requestedAspectRatio: string): Promise<{ response: Response; rawText: string; parsedBody: ApiYiResponse | null }> => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+        let res: Response;
+        try {
+          res = await (fetchImpl || fetch)(requestUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+              'X-Request-ID': requestId,
             },
-          }),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (isAbortError(error)) {
-          throw createApiYiError('APIYI_TIMEOUT', `API易请求超过 ${timeoutMs}ms。`, 'API易图片编辑请求超时，请稍后重试。');
+            body: JSON.stringify({
+              contents: [{ parts }],
+              generationConfig: {
+                responseModalities: ['IMAGE'],
+                imageConfig: {
+                  aspectRatio: requestedAspectRatio,
+                  imageSize,
+                },
+                thinkingConfig: {
+                  thinkingLevel: 'minimal',
+                  includeThoughts: false,
+                },
+              },
+            }),
+            signal: controller.signal,
+          });
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw createApiYiError('APIYI_TIMEOUT', `API易请求超过 ${timeoutMs}ms。`, 'API易图片编辑请求超时，请稍后重试。');
+          }
+          throw createApiYiError('APIYI_REQUEST_FAILED', error instanceof Error ? error.message : 'API易请求失败。');
+        } finally {
+          clearTimeout(timeout);
         }
-        throw createApiYiError('APIYI_REQUEST_FAILED', error instanceof Error ? error.message : 'API易请求失败。');
-      } finally {
-        clearTimeout(timeout);
-      }
 
-      const rawText = await response.text();
-      const parsedBody = tryParseApiYiJson(rawText);
+        const text = await res.text();
+        return { response: res, rawText: text, parsedBody: tryParseApiYiJson(text) };
+      };
+
+      let effectiveAspectRatio = aspectRatio;
+      let usedPanoramaFallbackRatio = false;
+      const warnings: string[] = [];
+
+      let { response, rawText, parsedBody } = await sendGenerateRequest(aspectRatio);
+
+      // 实测容错：API易上游对非标准 2:1 比例容易直接返回 429/400（分组饱和或不支持 2:1）；
+      // 触发时自动以 16:9 降级请求一次，并在后处理中规范化回标准 2:1 等距柱状全景比例。
+      if (!response.ok && aspectRatio === '2:1' && (response.status === 429 || response.status === 400)) {
+        console.warn('[APIYi] 2:1 aspectRatio rejected by upstream, retrying with 16:9 fallback', {
+          status: response.status,
+          traceId: requestId,
+          isPanorama: isPanoramaGeneration(input),
+        });
+        effectiveAspectRatio = '16:9';
+        usedPanoramaFallbackRatio = isPanoramaGeneration(input);
+        const fallbackAttempt = await sendGenerateRequest('16:9');
+        response = fallbackAttempt.response;
+        rawText = fallbackAttempt.rawText;
+        parsedBody = fallbackAttempt.parsedBody;
+        if (response.ok && usedPanoramaFallbackRatio) {
+          warnings.push('API易当前 2:1 通道繁忙，已自动切换 16:9 极速通道生成并规范化为标准 2:1 全景图。');
+        }
+      }
       const upstreamTraceId = readApiYiTraceId(response, parsedBody) || requestId;
       if (!response.ok) {
         const errorBody = parsedBody || { responseText: rawText.slice(0, 400) };
@@ -213,8 +240,32 @@ export function createApiYiNanoBanana2Provider(options: ApiYiProviderOptions = {
         throw createApiYiError('APIYI_BAD_RESPONSE', 'API易返回了空图片。', undefined, response.status, body);
       }
 
-      const mimeType = normalizeOutputMimeType(image.mimeType);
-      const outputMetadata = await sharp(content).metadata().catch(() => null);
+      let mimeType = normalizeOutputMimeType(image.mimeType);
+      let outputMetadata = await sharp(content).metadata().catch(() => null);
+
+      // 若全景快渲走了 16:9 降级出图，自动将输出规范化为精确 2:1 等距柱状比例以适配 360° 球体漫游
+      if (usedPanoramaFallbackRatio && outputMetadata?.width && outputMetadata?.height) {
+        const currentRatio = outputMetadata.width / outputMetadata.height;
+        if (Math.abs(currentRatio - 2) > 0.05) {
+          const targetWidth = Math.max(1024, Math.min(outputMetadata.width, input.config.panoramaQuality === 'high' ? 4096 : 2048));
+          const normalizedWidth = targetWidth % 2 === 0 ? targetWidth : targetWidth - 1;
+          const normalizedHeight = Math.round(normalizedWidth / 2);
+          try {
+            const resized = await sharp(content)
+              .resize(normalizedWidth, normalizedHeight, { fit: 'cover', position: 'centre' })
+              .jpeg({ quality: 92, mozjpeg: true })
+              .toBuffer();
+            if (resized.length > 0) {
+              content = resized;
+              mimeType = 'image/jpeg';
+              outputMetadata = await sharp(content).metadata().catch(() => outputMetadata);
+            }
+          } catch {
+            // 规范化失败时保留原图，避免中断交付
+          }
+        }
+      }
+
       const generatedWidth = outputMetadata?.width;
       const generatedHeight = outputMetadata?.height;
       if (process.env.NODE_ENV !== 'production') {
@@ -244,7 +295,9 @@ export function createApiYiNanoBanana2Provider(options: ApiYiProviderOptions = {
           inputImages: inlineImages.length,
           imageCount: inlineImages.length,
           referenceImageCount: Math.max(0, inlineImages.length - 1),
-          aspectRatio,
+          aspectRatio: effectiveAspectRatio,
+          requestedAspectRatio: aspectRatio,
+          panoramaRatioFallbackApplied: usedPanoramaFallbackRatio,
           imageSize,
           originalWidth: input.config.sourceImageWidth,
           originalHeight: input.config.sourceImageHeight,
@@ -256,7 +309,7 @@ export function createApiYiNanoBanana2Provider(options: ApiYiProviderOptions = {
           outputSizeBytes: content.length,
         },
         createdAt: typeof body.createTime === 'string' ? body.createTime : new Date().toISOString(),
-        warnings: [],
+        warnings,
       };
     },
   };
@@ -686,12 +739,15 @@ function resolveAspectRatio(input: GenerateImageInput): string {
 }
 
 function resolveImageSize(input: GenerateImageInput): string {
-  const configured = typeof input.config.apiyiImageSize === 'string' ? input.config.apiyiImageSize : '';
-  if (supportedImageSizes.has(configured)) return configured;
+  const configuredApiYi = typeof input.config.apiyiImageSize === 'string' ? input.config.apiyiImageSize.trim() : '';
+  if (supportedImageSizes.has(configuredApiYi)) return configuredApiYi;
+  const configuredGeneric = typeof input.config.imageSize === 'string' ? input.config.imageSize.trim() : '';
+  if (supportedImageSizes.has(configuredGeneric)) return configuredGeneric;
   const resolution = typeof input.config.freeReferenceResolution === 'number' ? input.config.freeReferenceResolution : 0;
   if (resolution > 0 && resolution <= 512) return '512';
   if (resolution > 0 && resolution <= 1024) return '1K';
   if (resolution > 2048) return '4K';
+  if (input.qualityMode === 'draft') return '1K';
   return '2K';
 }
 

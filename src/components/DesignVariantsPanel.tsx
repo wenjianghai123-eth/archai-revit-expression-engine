@@ -656,7 +656,7 @@ export function DesignVariantsPanel({
                 <SummaryItem label="质量策略" value={outputTier === '4K' ? designVariantQualityPreset : `fast-1k / ${designVariantQualityPreset}`} />
                 <SummaryItem label="当前项目" value={projectName || '未命名项目'} />
               </div>
-              <NormalizedGenerationProgress result={normalizedResult} />
+              <NormalizedGenerationProgress result={normalizedResult} onRetry={onGenerate} />
               <GenerationResultActions result={normalizedResult} featureName="方案变体" projectName={projectName} />
               {downloadAllMessage ? <p className="text-xs font-semibold text-slate-600">{downloadAllMessage}</p> : null}
             </div>

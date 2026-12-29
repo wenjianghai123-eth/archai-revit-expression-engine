@@ -1,10 +1,20 @@
 import 'dotenv/config';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { NextFunction, Request, Response } from 'express';
-import { attachAuthUser, devAuthUser, getRequiredCurrentUser, readAuthMode, requireAuth, signAuthToken } from './auth';
+import { attachAuthUser, devAuthUser, getRequiredCurrentUser, readAuthMode, requireAuth, signAuthToken, toPublicUserProfile } from './auth';
+import { hashPassword, verifyPassword } from './passwordHash';
+import {
+  buildWeChatQrConnectUrl,
+  exchangeWeChatCodeForIdentity,
+  isWeChatOpenConfigured,
+  readPublicAuthConfig,
+  readWeChatOpenConfig,
+  signWeChatState,
+  verifyWeChatState,
+} from './wechatAuth';
 import { createStoredFilename, fileStorageProvider, uploadsDir } from './fileStorage';
 import {
   adjustCredits,
@@ -36,6 +46,7 @@ import {
   getCreditTransactionByReference,
   getUserProfile,
   getUserProfileByEmail,
+  getUserProfileByWeChat,
   ImageAsset,
   listFloorPlanRegionMaterials,
   listPromptTemplates,
@@ -216,17 +227,32 @@ const loginHandler = async (
       return;
     }
 
+    const authMode = readAuthMode();
+    const publicAuthConfig = readPublicAuthConfig();
+    if (!publicAuthConfig.passwordEnabled) {
+      res.status(403).json(apiError('当前仅支持微信扫码登录。', 'AUTH_PASSWORD_DISABLED'));
+      return;
+    }
+
     let user: UserProfile | null = null;
-    if (readAuthMode() === 'dev') {
+    if (authMode === 'dev') {
       user = {
         ...devAuthUser,
         updatedAt: devAuthUser.createdAt,
       };
-    } else {
+    } else if (authMode === 'supabase') {
       const authUser = await authenticateSupabasePassword(body.value.email, body.value.password);
       const profileResult = await findOrCreateLoginProfile(authUser);
       user = profileResult.profile;
       logLoginProfileCheck(user, { authUserId: authUser.id, created: profileResult.created });
+    } else {
+      const profile = await getUserProfileByEmail(body.value.email);
+      if (!profile || !verifyPassword(body.value.password, profile.passwordHash)) {
+        res.status(401).json(apiError('账号或密码错误', 'AUTH_LOGIN_FAILED'));
+        return;
+      }
+      user = profile;
+      logLoginProfileCheck(user, { created: false });
     }
 
     if (user.status === 'disabled') {
@@ -234,8 +260,9 @@ const loginHandler = async (
       return;
     }
 
-    const accessToken = signAuthToken(user);
-    const payload: LoginPayload = { user, accessToken, tokenType: 'Bearer' };
+    const publicUser = toPublicUserProfile(user);
+    const accessToken = signAuthToken(publicUser);
+    const payload: LoginPayload = { user: publicUser, accessToken, tokenType: 'Bearer' };
     res.json({
       ok: true,
       data: payload,
@@ -244,6 +271,151 @@ const loginHandler = async (
   } catch (error) {
     if (error instanceof Error && /账号或密码错误|Invalid login credentials|invalid/i.test(error.message)) {
       res.status(401).json(apiError('账号或密码错误', 'AUTH_LOGIN_FAILED'));
+      return;
+    }
+    next(error);
+  }
+};
+
+const authConfigHandler = (_req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  res.json(apiOk(readPublicAuthConfig()));
+};
+
+const wechatAuthUrlHandler = (req: Request, res: Response) => {
+  setNoStoreHeaders(res);
+  const authMode = readAuthMode();
+  if (authMode !== 'wechat' && authMode !== 'hybrid') {
+    res.status(400).json(apiError('当前服务未启用微信扫码登录模式。', 'WECHAT_AUTH_DISABLED'));
+    return;
+  }
+
+  const wxConfig = readWeChatOpenConfig();
+  const redirectTo = typeof req.query.redirectTo === 'string' && req.query.redirectTo.startsWith('/')
+    ? req.query.redirectTo
+    : '/app';
+  const state = signWeChatState(redirectTo);
+
+  if (isWeChatOpenConfigured(wxConfig)) {
+    const authorizeUrl = buildWeChatQrConnectUrl({
+      appId: wxConfig.appId,
+      redirectUri: wxConfig.redirectUri,
+      state,
+    });
+    res.json(apiOk({
+      authorizeUrl,
+      state,
+      appId: wxConfig.appId,
+      redirectUri: wxConfig.redirectUri,
+      mockEnabled: wxConfig.mockEnabled,
+    }));
+    return;
+  }
+
+  if (wxConfig.mockEnabled) {
+    const mockCode = `mock_designer`;
+    const mockAuthorizeUrl = `/app?code=${encodeURIComponent(mockCode)}&state=${encodeURIComponent(state)}`;
+    res.json(apiOk({
+      authorizeUrl: mockAuthorizeUrl,
+      state,
+      appId: 'mock_wechat_open_appid',
+      redirectUri: '/app',
+      mockEnabled: true,
+    }));
+    return;
+  }
+
+  res.status(503).json(apiError('微信开放平台参数尚未配置完成，请管理员配置 WECHAT_OPEN_APP_ID、WECHAT_OPEN_APP_SECRET 与 WECHAT_OPEN_REDIRECT_URI。', 'WECHAT_AUTH_NOT_CONFIGURED'));
+};
+
+const wechatAuthCallbackHandler = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    setNoStoreHeaders(res);
+    const authMode = readAuthMode();
+    if (authMode !== 'wechat' && authMode !== 'hybrid') {
+      res.status(400).json(apiError('当前服务未启用微信扫码登录模式。', 'WECHAT_AUTH_DISABLED'));
+      return;
+    }
+
+    const code = isRecord(req.body) && typeof req.body.code === 'string' ? req.body.code.trim() : '';
+    const state = isRecord(req.body) && typeof req.body.state === 'string' ? req.body.state.trim() : '';
+    if (!code || !state) {
+      res.status(400).json(apiError('缺少微信授权参数 code 或 state，请重新扫码。', 'WECHAT_CALLBACK_INVALID_PARAMS'));
+      return;
+    }
+
+    const stateCheck = verifyWeChatState(state);
+    if (!stateCheck.valid) {
+      res.status(400).json(apiError('微信登录状态已过期或校验失败，请重新扫码。', 'WECHAT_STATE_INVALID'));
+      return;
+    }
+
+    const identity = await exchangeWeChatCodeForIdentity(code);
+    let profile = await getUserProfileByWeChat({ openId: identity.openId, unionId: identity.unionId });
+    let isNewUser = false;
+
+    if (profile) {
+      if (profile.status === 'disabled') {
+        res.status(403).json(apiError('账号已停用，请联系管理员。', 'AUTH_USER_DISABLED'));
+        return;
+      }
+      const needsSync = (identity.nickname && identity.nickname !== profile.name)
+        || (identity.avatarUrl && identity.avatarUrl !== profile.avatarUrl)
+        || (identity.unionId && identity.unionId !== profile.wechatUnionId)
+        || (!profile.wechatOpenId && identity.openId);
+      if (needsSync) {
+        const updated = await updateUserProfile(profile.id, {
+          name: identity.nickname || profile.name,
+          avatarUrl: identity.avatarUrl ?? profile.avatarUrl ?? null,
+          wechatOpenId: profile.wechatOpenId || identity.openId,
+          wechatUnionId: identity.unionId ?? profile.wechatUnionId ?? null,
+        });
+        if (updated) profile = updated;
+      }
+    } else {
+      isNewUser = true;
+      const userId = `wx_${randomUUID()}`;
+      profile = await createUserProfile({
+        id: userId,
+        email: '',
+        name: identity.nickname || '微信设计师',
+        avatarUrl: identity.avatarUrl,
+        wechatOpenId: identity.openId,
+        wechatUnionId: identity.unionId,
+        role: 'member',
+        status: 'active',
+      });
+
+      const initialCredits = readPositiveIntegerEnv(process.env.DEFAULT_INITIAL_CREDITS, 100);
+      if (initialCredits > 0) {
+        await adjustCredits({
+          userId: profile.id,
+          type: 'admin_grant',
+          amount: initialCredits,
+          reason: 'wechat_signup_welcome',
+          referenceType: 'system',
+          referenceId: `wechat_signup_${profile.id}`,
+        });
+      }
+    }
+
+    const publicUser = toPublicUserProfile(profile);
+    const accessToken = signAuthToken(publicUser);
+    const payload = {
+      user: publicUser,
+      accessToken,
+      tokenType: 'Bearer' as const,
+      isNewUser,
+      redirectTo: stateCheck.redirectTo || '/app',
+    };
+    res.json({
+      ok: true,
+      data: payload,
+      ...payload,
+    });
+  } catch (error) {
+    if (error instanceof Error && /微信授权|微信开放平台|code/iu.test(error.message)) {
+      res.status(401).json(apiError(error.message, 'WECHAT_AUTH_FAILED'));
       return;
     }
     next(error);
@@ -320,8 +492,12 @@ async function readCreditBalanceForCurrentBackend(userId: string): Promise<Credi
     return readSupabaseCreditBalance(userId);
   }
 
+  if (process.env.DATA_BACKEND === 'postgres') {
+    return getCreditBalance(userId);
+  }
+
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('DATA_BACKEND=supabase is required for production credit balance reads.');
+    throw new Error('DATA_BACKEND=postgres or DATA_BACKEND=supabase is required for production credit balance reads.');
   }
 
   return getCreditBalance(userId);
@@ -471,6 +647,9 @@ app.get('/api/ai-providers', (_req: Request, res: Response) => {
   res.json(apiOk(getSelectableGenerationProviders()));
 });
 
+app.get('/api/auth/config', authConfigHandler);
+app.get('/api/auth/wechat/url', wechatAuthUrlHandler);
+app.post('/api/auth/wechat/callback', wechatAuthCallbackHandler);
 app.post('/api/auth/login', loginHandler);
 app.post('/api/login', loginHandler);
 app.post('/api/auth/logout', logoutHandler);
@@ -610,7 +789,8 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (
   next: NextFunction,
 ) => {
   try {
-    res.json(apiOk({ users: await listUserProfiles() }));
+    const users = (await listUserProfiles()).map(toPublicUserProfile);
+    res.json(apiOk({ users }));
   } catch (error) {
     next(error);
   }
@@ -634,18 +814,30 @@ app.post('/api/admin/users', requireAuth, requireAdmin, async (
       return;
     }
 
-    const authUser = await createSupabaseAuthUser({
-      email: body.value.email,
-      password: body.value.password,
-      name: body.value.name,
-    });
-    const user = await createUserProfile({
-      id: authUser.id,
-      email: authUser.email || body.value.email,
-      name: body.value.name,
-      role: body.value.role,
-      status: 'active',
-    });
+    let user: UserProfile;
+    if (readAuthMode() === 'supabase' || (readAuthMode() === 'dev' && process.env.DATA_BACKEND === 'supabase')) {
+      const authUser = await createSupabaseAuthUser({
+        email: body.value.email,
+        password: body.value.password,
+        name: body.value.name,
+      });
+      user = await createUserProfile({
+        id: authUser.id,
+        email: authUser.email || body.value.email,
+        name: body.value.name,
+        role: body.value.role,
+        status: 'active',
+      });
+    } else {
+      user = await createUserProfile({
+        id: `user_${randomUUID()}`,
+        email: body.value.email,
+        name: body.value.name,
+        passwordHash: hashPassword(body.value.password),
+        role: body.value.role,
+        status: 'active',
+      });
+    }
     const creditResult = await adjustCredits({
       userId: user.id,
       type: 'admin_grant',
@@ -660,7 +852,7 @@ app.post('/api/admin/users', requireAuth, requireAdmin, async (
       return;
     }
 
-    res.status(201).json(apiOk({ user, balance: creditResult.balance }));
+    res.status(201).json(apiOk({ user: toPublicUserProfile(user), balance: creditResult.balance }));
   } catch (error) {
     if (error instanceof Error && /Email already exists/i.test(error.message)) {
       res.status(409).json(apiError('Email already exists.', 'ADMIN_USER_EMAIL_EXISTS'));
@@ -688,13 +880,15 @@ app.patch('/api/admin/users/:userId', requireAuth, requireAdmin, async (
       return;
     }
 
-    await updateSupabaseAuthUserMetadata({
-      userId: user.id,
-      email: body.value.email,
-      name: body.value.name,
-    });
+    if (readAuthMode() === 'supabase') {
+      await updateSupabaseAuthUserMetadata({
+        userId: user.id,
+        email: body.value.email,
+        name: body.value.name,
+      });
+    }
 
-    res.json(apiOk({ user }));
+    res.json(apiOk({ user: toPublicUserProfile(user) }));
   } catch (error) {
     next(error);
   }
@@ -712,7 +906,17 @@ app.post('/api/admin/users/:userId/reset-password', requireAuth, requireAdmin, a
   }
 
   try {
-    await resetSupabaseAuthUserPassword({ userId: req.params.userId, password: body.value.password });
+    if (readAuthMode() === 'supabase') {
+      await resetSupabaseAuthUserPassword({ userId: req.params.userId, password: body.value.password });
+    } else {
+      const updated = await updateUserProfile(req.params.userId, {
+        passwordHash: hashPassword(body.value.password),
+      });
+      if (!updated) {
+        res.status(404).json(apiError('User not found.', 'ADMIN_USER_NOT_FOUND'));
+        return;
+      }
+    }
     res.json(apiOk({ ok: true }));
   } catch (error) {
     next(error);
@@ -1226,13 +1430,15 @@ export async function startServer(): Promise<void> {
 
   const schemaHealth = await checkRuntimeSchemaHealth().catch(error => ({
     ok: false,
-    backend: (process.env.DATA_BACKEND || 'json') as 'json' | 'supabase',
+    backend: (process.env.DATA_BACKEND || 'json') as 'json' | 'supabase' | 'postgres',
     checkedAt: new Date().toISOString(),
     issues: [{
       area: 'schema_health_check',
       severity: 'warning' as const,
       message: error instanceof Error ? error.message : String(error),
-      migration: 'supabase/migrations/20260725000000_align_credits_and_share_feedback.sql',
+      migration: process.env.DATA_BACKEND === 'postgres'
+        ? 'db/postgres/001_standalone_schema.sql'
+        : 'supabase/migrations/20260725000000_align_credits_and_share_feedback.sql',
     }],
   }));
   if (schemaHealth.issues.length > 0) {
@@ -1273,7 +1479,7 @@ if (process.env.NODE_ENV !== 'test') {
 export function validateAuthEnvironment(): void {
   const authMode = readAuthMode();
   if (!authMode) {
-    throw new Error(`Unsupported AUTH_MODE=${process.env.AUTH_MODE}. AUTH_MODE must be dev or supabase.`);
+    throw new Error(`Unsupported AUTH_MODE=${process.env.AUTH_MODE}. AUTH_MODE must be dev, supabase, wechat, or hybrid.`);
   }
 
   if (process.env.NODE_ENV === 'production' && authMode === 'dev') {
@@ -1291,6 +1497,20 @@ export function validateAuthEnvironment(): void {
       throw new Error(`AUTH_MODE=supabase requires ${missing.join(', ')}.`);
     }
   }
+
+  if (authMode === 'wechat') {
+    const wx = readWeChatOpenConfig();
+    if (!isWeChatOpenConfigured(wx) && !wx.mockEnabled) {
+      const missing = ['WECHAT_OPEN_APP_ID', 'WECHAT_OPEN_APP_SECRET', 'WECHAT_OPEN_REDIRECT_URI']
+        .filter(name => !process.env[name]?.trim());
+      throw new Error(`AUTH_MODE=wechat requires ${missing.join(', ')}.`);
+    }
+  }
+}
+
+function readPositiveIntegerEnv(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function requireLegacyGenerationEndpoint(_req: Request, res: Response, next: NextFunction): void {
@@ -2882,7 +3102,12 @@ function validateGenerationJobCreateBody(
     config.floorPlanMaterialReferenceAssetIds = floorPlanMaterialPromptInput.referenceAssetIds || [];
     config.batchCount = 1;
     config.planColorizeBatchEnabled = false;
-    config.apiyiImageSize = config.apiyiImageSize === '4K' ? '4K' : '2K';
+    const explicitPlanSize = typeof config.apiyiImageSize === 'string'
+      ? config.apiyiImageSize
+      : typeof config.imageSize === 'string'
+        ? config.imageSize
+        : '';
+    config.apiyiImageSize = explicitPlanSize === '1K' || explicitPlanSize === '4K' ? explicitPlanSize : '2K';
   }
   if (generationMode === 'model-render') {
     if (!isNonEmptyString(config.sourceImageAssetId) && !isNonEmptyString(config.snapshotAssetId)) {
@@ -2947,7 +3172,14 @@ function validateGenerationJobCreateBody(
     config.apiyiAspectRatio = '2:1';
     config.targetWidth = isReasonableImageDimension(config.targetWidth) ? config.targetWidth : 2048;
     config.targetHeight = isReasonableImageDimension(config.targetHeight) ? config.targetHeight : 1024;
-    config.apiyiImageSize = config.panoramaQuality === 'standard' ? '2K' : '4K';
+    const explicitPanoSize = typeof config.apiyiImageSize === 'string'
+      ? config.apiyiImageSize
+      : typeof config.imageSize === 'string'
+        ? config.imageSize
+        : '';
+    config.apiyiImageSize = explicitPanoSize === '1K' || explicitPanoSize === '2K' || explicitPanoSize === '4K'
+      ? explicitPanoSize
+      : (config.panoramaQuality === 'standard' ? '2K' : '4K');
     if (isNonEmptyString(config.sourceModelAssetId)) config.sourceModelAssetId = config.sourceModelAssetId.trim();
     const allowedPanoramaInputIds = body.inputAssetIds;
     const rawPanoramaAnchorId = isNonEmptyString(config.modelStyleAnchorAssetId) ? config.modelStyleAnchorAssetId.trim() : '';

@@ -101,8 +101,6 @@ function isStoredGenerationRecord(value: unknown): value is StoredGenerationReco
     typeof value.createdAt === 'string' &&
     (value.provider === 'mock'
       || value.provider === 'gemini'
-      || value.provider === 'grsai-banana2'
-      || value.provider === 'grsai-nano-banana'
       || value.provider === 'apiyi'
       || value.provider === 'apiyi-nano-banana2-edit') &&
     typeof value.outputImage === 'string' &&

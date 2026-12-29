@@ -19,6 +19,18 @@ export function getOriginalResultImageUrl(result: ResultLike | null | undefined,
   return url ? resolveAssetUrl(url) : null;
 }
 
+export function getResultThumbnailImageUrl(result: ResultLike | null | undefined, fallback?: string | null): string | null {
+  const url = readFirstString(
+    result?.metadata?.thumbnailUrl,
+    result?.metadata?.thumbnail_url,
+    result?.imageUrl,
+    result?.metadata?.originalUrl,
+    result?.metadata?.outputUrl,
+    fallback,
+  );
+  return url ? resolveAssetUrl(url) : null;
+}
+
 export function getOriginalResultAssetId(result: ResultLike | null | undefined, fallback?: string | null): string | null {
   return readFirstString(
     result?.metadata?.originalAssetId,

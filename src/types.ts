@@ -25,7 +25,7 @@ export type GenerationJobStep =
   | 'object_insert'
   | 'free_reference_image'
   | 'image_polish';
-export type GenerationProvider = 'mock' | 'gemini' | 'grsai-banana2' | 'grsai-nano-banana' | 'apiyi' | 'apiyi-nano-banana2-edit';
+export type GenerationProvider = 'mock' | 'gemini' | 'apiyi' | 'apiyi-nano-banana2-edit';
 export type SelectableImageProvider = 'apiyi';
 export type AsyncGenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';
 export type GenerationJobPhase = 'queued' | 'prepare-input' | 'provider-request' | 'postprocess' | 'save-result' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';

@@ -668,7 +668,7 @@ export function FreeReferenceImagePanel({
               <GenerationResultActions result={normalizedResult} featureName="自由参考生图" projectName={projectName} compact />
             </div>
           </div>
-          <div className="border-b border-slate-100 px-4 py-3"><NormalizedGenerationProgress result={normalizedResult} compact /></div>
+          <div className="border-b border-slate-100 px-4 py-3"><NormalizedGenerationProgress result={normalizedResult} compact onRetry={onGenerate} /></div>
           {originalResultImage && selectedResult && onSendResultToStep ? (
             <div className="border-b border-slate-100 bg-white/45 px-4 py-3">
               <div className="flex flex-wrap items-start gap-2">

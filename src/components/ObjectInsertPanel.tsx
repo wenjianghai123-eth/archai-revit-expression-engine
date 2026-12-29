@@ -2347,7 +2347,7 @@ export function ObjectInsertPanel({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-black text-violet-950">安全调试模式</p>
-                <p className="mt-0.5 text-violet-700">仅管理员/开发环境可见，用于排查 Grsai safety rejected 的触发输入。</p>
+                <p className="mt-0.5 text-violet-700">仅管理员/开发环境可见，用于排查模型安全策略拒绝（safety rejected）的触发输入。</p>
               </div>
               <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] font-bold">
                 <input

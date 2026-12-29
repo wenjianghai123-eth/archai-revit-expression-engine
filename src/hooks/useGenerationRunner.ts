@@ -2936,8 +2936,6 @@ function readJobPhaseLabel(phase: string | undefined, status: string): string {
 function parseGenerationProvider(value: string): GenerationProvider | null {
   if (value === 'mock'
     || value === 'gemini'
-    || value === 'grsai-banana2'
-    || value === 'grsai-nano-banana'
     || value === 'apiyi'
     || value === 'apiyi-nano-banana2-edit') {
     return value;

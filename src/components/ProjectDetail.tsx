@@ -37,7 +37,7 @@ import {
   ShareLink,
 } from '../lib/api';
 import { buildResultImageFilename, downloadAsset, downloadFallbackMessage, downloadJson } from '../utils/downloadAsset';
-import { formatResultDimensions, getOriginalResultAssetId, getOriginalResultImageUrl } from '../utils/resultImage';
+import { formatResultDimensions, getOriginalResultAssetId, getOriginalResultImageUrl, getResultThumbnailImageUrl } from '../utils/resultImage';
 import { AspectRatioImage } from './common/AspectRatioImage';
 import { ResultImageTabs } from './ResultImageTabs';
 import { ProjectDeliveryOverview } from './project/ProjectDeliveryOverview';
@@ -627,7 +627,7 @@ function GenerationCard({
                     {downloadingKey === reportKey ? '正在下载...' : '保存到本地'}
                   </button>
                   <PreviewImage
-                    src={getOriginalResultImageUrl(result, result.imageUrl) || result.imageUrl}
+                    src={getResultThumbnailImageUrl(result, result.imageUrl) || result.imageUrl}
                     sourceImageUrl={inputImage}
                     label={[
                       readObjectInsertPlacementModeLabel(result.metadata) || (result.isFavorite ? '已收藏方案' : result.isSelected ? '当前方案' : '备选方案'),

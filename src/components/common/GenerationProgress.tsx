@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Clock3, LoaderCircle, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock3, LoaderCircle, RotateCcw, XCircle } from 'lucide-react';
 import type { GenerationTaskStatus, NormalizedGenerationResult } from '../../utils/normalizeGenerationResult';
 import { readGenerationProgressLabel } from '../../utils/normalizeGenerationResult';
 
@@ -9,9 +9,20 @@ export interface GenerationProgressProps {
   errorMessage?: string | null;
   compact?: boolean;
   className?: string;
+  onRetry?: () => void;
+  retryLabel?: string;
 }
 
-export function GenerationProgress({ status, progress = null, label, errorMessage, compact = false, className = '' }: GenerationProgressProps) {
+export function GenerationProgress({
+  status,
+  progress = null,
+  label,
+  errorMessage,
+  compact = false,
+  className = '',
+  onRetry,
+  retryLabel = '一键原参数重试',
+}: GenerationProgressProps) {
   const normalizedProgress = typeof progress === 'number' && Number.isFinite(progress)
     ? Math.max(0, Math.min(100, Math.round(progress)))
     : null;
@@ -37,11 +48,53 @@ export function GenerationProgress({ status, progress = null, label, errorMessag
           <div className={`h-full rounded-full transition-all ${status === 'failed' || status === 'cancelled' ? 'bg-rose-500' : status === 'completed' ? 'bg-emerald-500' : 'bg-blue-500'}`} style={{ width: `${displayProgress || 0}%` }} />
         )}
       </div>
-      {errorMessage && status === 'failed' ? <p className="mt-2 text-xs font-semibold leading-5 text-rose-700">{errorMessage}</p> : null}
+      {status === 'failed' ? (
+        <div className="mt-2.5 space-y-2 rounded-lg border border-rose-100 bg-rose-50/70 p-2.5">
+          {errorMessage ? <p className="text-xs font-semibold leading-5 text-rose-700">{errorMessage}</p> : null}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] leading-4 text-rose-600/90">
+              您填写的参数、参考图与涂抹选区已完整保留；如本次已扣算力点，系统已自动退还。
+            </p>
+            {onRetry ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-rose-700"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {retryLabel}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-export function NormalizedGenerationProgress({ result, compact, className }: { result: NormalizedGenerationResult; compact?: boolean; className?: string }) {
-  return <GenerationProgress status={result.status} progress={result.progress} label={result.progressLabel} errorMessage={result.errorMessage} compact={compact} className={className} />;
+export function NormalizedGenerationProgress({
+  result,
+  compact,
+  className,
+  onRetry,
+  retryLabel,
+}: {
+  result: NormalizedGenerationResult;
+  compact?: boolean;
+  className?: string;
+  onRetry?: () => void;
+  retryLabel?: string;
+}) {
+  return (
+    <GenerationProgress
+      status={result.status}
+      progress={result.progress}
+      label={result.progressLabel}
+      errorMessage={result.errorMessage}
+      compact={compact}
+      className={className}
+      onRetry={onRetry}
+      retryLabel={retryLabel}
+    />
+  );
 }

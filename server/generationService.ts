@@ -5,13 +5,12 @@ import sharp from 'sharp';
 import { createStoredFilename, fileStorageProvider, uploadsDir } from './fileStorage';
 import { isProviderFallbackEnabled } from './providers/fallback';
 import { createGeminiProvider } from './providers/geminiProvider';
-import { createGrsaiBanana2Provider } from './providers/grsaiBanana2Provider';
-import { createGrsaiNanoBananaProvider } from './providers/grsaiNanoBananaProvider';
 import { collectApiYiImageSources, createApiYiNanoBanana2Provider } from './providers/apiyiNanoBanana2Provider';
 import { createMockGeneration, mockProvider } from './providers/mockProvider';
 import { GenerateImageInput, GenerateImageOutput, ImageGenerationProvider, MaskMode, ProviderName, QualityMode } from './providers/types';
 import { getImageSizeFromDataUrl, isValidTargetDimension, parseImageDataUrl as parseRawImageDataUrl, toImageDataUrl } from './image/imageMetadata';
 import { prepareImageForProvider, prepareMaskForProvider, PreparedProviderImage } from './image/prepareProviderImage';
+import { createThumbnailForImageBuffer } from './image/thumbnailService';
 import { composeLocalInpaintResult, composePlanarGraphicPreviewResult, createLocalInpaintContext, cropImageDataUrlToBox, LocalInpaintContext, prepareEditableMask, type PlanarPreviewPlacement } from './image/localInpaint';
 import { buildFloorplanTextLanguageRequirement, buildSmartPrompt, readSmartPromptUserSupplement, type SmartPromptMode } from '../src/promptTemplates/intelligentPromptTemplates';
 import { normalizeReplacementTarget, type ReplacementTarget } from '../src/utils/materialReplacementTarget';
@@ -187,7 +186,6 @@ export function normalizeGenerationProviderName(value: unknown): ProviderName | 
   if (typeof value !== 'string' || value.trim().length === 0) return null;
   const normalized = value.trim().toLowerCase();
   if (normalized === 'apiyi' || normalized === 'apiyi-nano-banana2-edit') return DEFAULT_IMAGE_GENERATION_PROVIDER;
-  if (normalized === 'grsai' || normalized === 'grsai-banana2') return 'grsai-banana2';
   if (isProviderName(normalized)) return normalized;
   return null;
 }
@@ -858,6 +856,7 @@ async function processGenerationJob(job: GenerationJob, workerId: string): Promi
       prompt: resolveGenerationRecordPrompt(job),
       inputImageUrl: await getInputAssetUrl(job.inputAssetIds[0], job.userId),
       outputImageUrl: firstOutputAsset.url,
+      outputImageDataPreview: firstOutputAsset.thumbnailUrl || firstOutputAsset.url,
       provider: firstOutput.provider,
       status: 'succeeded',
       sourceModelAssetId: typeof job.config.sourceModelAssetId === 'string' ? job.config.sourceModelAssetId : null,
@@ -1859,20 +1858,27 @@ async function getInputAssetUrl(assetId: string | undefined, userId: string): Pr
 async function saveGeneratedDataUrl(userId: string, dataUrl: string, basename: string): Promise<ImageAsset> {
   const parsed = parseDataUrl(dataUrl);
   const extension = getExtensionForMimeType(parsed.mimeType);
-  const storedFile = await fileStorageProvider.uploadImage({
-    content: parsed.content,
-    filename: createStoredFilename(extension, basename),
-    mimeType: parsed.mimeType,
-    userId,
-  });
+  const [storedFile, thumbnail] = await Promise.all([
+    fileStorageProvider.uploadImage({
+      content: parsed.content,
+      filename: createStoredFilename(extension, basename),
+      mimeType: parsed.mimeType,
+      userId,
+    }),
+    createThumbnailForImageBuffer(parsed.content, { userId, basename }),
+  ]);
 
-  return createImageAsset({
+  const created = await createImageAsset({
     userId,
     url: storedFile.url,
     filename: storedFile.filename,
     mimeType: storedFile.mimeType,
     size: storedFile.size,
   });
+
+  return thumbnail
+    ? { ...created, thumbnailUrl: thumbnail.url }
+    : created;
 }
 
 interface OriginalOutputMetadata {
@@ -1935,6 +1941,7 @@ function buildOriginalOutputMetadata(
     originalAssetId: outputAsset.id,
     outputUrl: outputAsset.url,
     originalUrl: outputAsset.url,
+    thumbnailUrl: outputAsset.thumbnailUrl || outputAsset.url,
     originalWidth: saved.width,
     originalHeight: saved.height,
     originalMimeType: saved.mimeType,
@@ -2079,7 +2086,7 @@ async function generateWithFallback(input: GenerateImageInput, activeProvider: I
       }, fallbackProvider.name), startedAt);
     }
 
-    if (isMissingProviderSecretError(error) || isGrsaiProvider(activeProvider.name) || isApiYiProvider(activeProvider.name)) {
+    if (isMissingProviderSecretError(error) || isApiYiProvider(activeProvider.name)) {
       throw error;
     }
 
@@ -2293,8 +2300,6 @@ function sanitizeProviderSnippet(value: unknown): string {
 function isProviderName(value: unknown): value is ProviderName {
   return value === 'mock'
     || value === 'gemini'
-    || value === 'grsai-banana2'
-    || value === 'grsai-nano-banana'
     || value === 'apiyi'
     || value === 'apiyi-nano-banana2-edit';
 }
@@ -2396,21 +2401,6 @@ function selectProvider(): ImageGenerationProvider {
 
 function selectProviderByName(requestedProvider: ProviderName): ImageGenerationProvider {
   const geminiApiKey = process.env.GEMINI_API_KEY;
-  const grsaiApiKey = process.env.GRSAI_API_KEY;
-
-  if (requestedProvider === 'grsai-banana2') {
-    if (!grsaiApiKey) {
-      console.warn(`${readRequestedProviderVariableName()}=${requestedProvider} but GRSAI_API_KEY is missing; generation calls will fail clearly.`);
-    }
-    return createGrsaiBanana2Provider({ apiKey: grsaiApiKey });
-  }
-
-  if (requestedProvider === 'grsai-nano-banana') {
-    if (!grsaiApiKey) {
-      console.warn('AI_PROVIDER=grsai-nano-banana but GRSAI_API_KEY is missing; generation calls will fail clearly.');
-    }
-    return createGrsaiNanoBananaProvider({ apiKey: grsaiApiKey });
-  }
 
   if (requestedProvider === 'gemini' && geminiApiKey) {
     return createGeminiProvider(geminiApiKey);
@@ -2447,9 +2437,6 @@ function normalizeProviderName(value: string): ProviderName {
 function readProviderModelName(provider: ProviderName): string {
   if (isApiYiProvider(provider)) {
     return DEFAULT_IMAGE_GENERATION_MODEL;
-  }
-  if (provider === 'grsai-banana2') {
-    return process.env.GRSAI_MODEL || process.env.GRSAI_BANANA2_MODEL || 'banana2';
   }
   if (provider === 'gemini') return process.env.GEMINI_IMAGE_MODEL || 'gemini';
   return provider;
@@ -3596,8 +3583,7 @@ function isMaskMode(value: unknown): value is MaskMode {
 
 function isMissingProviderSecretError(error: unknown): boolean {
   return error instanceof Error && (
-    error.message.includes('GRSAI_API_KEY is required')
-    || error.message.includes('GEMINI_API_KEY is required')
+    error.message.includes('GEMINI_API_KEY is required')
     || readErrorStringField(error, 'providerError') === 'missing_provider_secret'
   );
 }
@@ -4205,10 +4191,6 @@ function readMaterialTextureSourceNames(config: Record<string, unknown>): string
   return sources
     .map(source => isRecord(source) && typeof source.name === 'string' ? source.name.trim() : '')
     .filter(isNonEmptyString);
-}
-
-function isGrsaiProvider(name: ProviderName): boolean {
-  return name === 'grsai-banana2' || name === 'grsai-nano-banana';
 }
 
 function isApiYiProvider(name: ProviderName): boolean {

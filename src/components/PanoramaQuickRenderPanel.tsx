@@ -37,6 +37,7 @@ import { normalizeGenerationTaskStatus, readGenerationProgressLabel, type Normal
 import { IMAGE_UPLOAD_ACCEPT } from '../utils/imageValidation';
 import { createUploadedImage, validateImageFile } from '../utils/file';
 import { resolveAssetUrl, warnImageLoadFailure } from '../utils/assetUrl';
+import { generateQrCodeSvgDataUrl } from '../utils/qrCodeSvg';
 
 interface PanoramaQuickRenderPanelProps {
   state: StepState;
@@ -174,9 +175,10 @@ export function PanoramaQuickRenderPanel({
     url.searchParams.set('createdAt', panoramaRecord.createdAt);
     return url.toString();
   }, [currentRawPanoramaUrl, currentRenderedPanoramaUrl, panoramaRecord?.shareId, panoramaRecord?.renderedPanoramaUrl, panoramaRecord?.panoramaUrl, panoramaRecord?.createdAt]);
-  const qrCodeUrl = shareUrl
-    ? `https://api.qrserver.com/v1/create-qr-code/?size=168x168&data=${encodeURIComponent(shareUrl)}`
-    : '';
+  const qrCodeUrl = useMemo(
+    () => (shareUrl ? generateQrCodeSvgDataUrl(shareUrl, 168) : ''),
+    [shareUrl],
+  );
   const preferredModelSource = model ? resolvePreferredModelSource(model) : null;
   const modelVersionLabel = model ? readPreferredModelVersionLabel(model) : '尚未选择模型';
   const shouldShowOriginalModelWarning = model ? isLargeOriginalModel(model) : false;
@@ -1885,8 +1887,6 @@ function buildPanoramaReferenceConfig(
 function providerSupportsPanoramaReferences(provider: GenerationProvider | null): boolean {
   if (!provider || provider === 'mock') return true;
   return provider === 'gemini'
-    || provider === 'grsai-banana2'
-    || provider === 'grsai-nano-banana'
     || provider === 'apiyi'
     || provider === 'apiyi-nano-banana2-edit';
 }

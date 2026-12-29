@@ -32,9 +32,10 @@ export async function loadAssetAsInlineData(assetIdOrUrl: string, options: { use
   const mimeType = sniffImageMimeType(parsed.content) || normalizeMimeType(parsed.mimeType);
 
   if (mimeType === 'image/png' || mimeType === 'image/jpeg') {
+    const optimized = await optimizeLargeInputImageForApiYi(parsed.content, mimeType);
     return {
-      mimeType,
-      data: parsed.content.toString('base64'),
+      mimeType: optimized.mimeType,
+      data: optimized.content.toString('base64'),
     };
   }
 
@@ -135,4 +136,59 @@ function createUnsupportedMimeError(message: string, userMessage?: string): Erro
   error.providerStatus = 'failed';
   error.userMessage = userMessage || 'API易图片编辑不支持当前图片格式，请使用 PNG 或 JPEG 后重试。';
   return error;
+}
+
+const APIYI_INPUT_OPTIMIZE_MIN_BYTES = 900 * 1024; // > 900KB 时才触发压缩，小图与单测 1x1 图原样透传
+const APIYI_INPUT_MAX_EDGE = 2048;
+
+/**
+ * 针对大体积输入底图（如 3–8MB 截屏/全景 PNG）自动瘦身：
+ * - 保留带透明通道且尺寸适中的掩码/图层 PNG，避免破坏二值掩码边缘；
+ * - 对无透明通道的大图统一按长边 <= 2048px 转为高质量 JPEG（quality=86），
+ *   通常可将 5MB 输入压至 250–400KB，显著降低上传与上游模型推理耗时。
+ */
+async function optimizeLargeInputImageForApiYi(
+  content: Buffer,
+  mimeType: 'image/png' | 'image/jpeg',
+): Promise<{ content: Buffer; mimeType: 'image/png' | 'image/jpeg' }> {
+  if (content.length <= APIYI_INPUT_OPTIMIZE_MIN_BYTES) {
+    return { content, mimeType };
+  }
+
+  try {
+    const meta = await sharp(content).metadata();
+    const width = meta.width || 0;
+    const height = meta.height || 0;
+    const maxDim = Math.max(width, height);
+    if (width <= 0 || height <= 0) {
+      return { content, mimeType };
+    }
+
+    // 带 Alpha 透明通道的小尺寸图保持 PNG 防止损失透明信息
+    if (meta.hasAlpha && mimeType === 'image/png' && maxDim <= APIYI_INPUT_MAX_EDGE && content.length <= 2 * 1024 * 1024) {
+      return { content, mimeType };
+    }
+
+    const pipeline = sharp(content).rotate();
+    if (maxDim > APIYI_INPUT_MAX_EDGE) {
+      pipeline.resize({
+        width: width >= height ? APIYI_INPUT_MAX_EDGE : undefined,
+        height: height > width ? APIYI_INPUT_MAX_EDGE : undefined,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+    }
+
+    const compressed = await pipeline
+      .flatten({ background: { r: 255, g: 255, b: 255 } })
+      .jpeg({ quality: 86, mozjpeg: true })
+      .toBuffer();
+
+    if (compressed.length > 0 && compressed.length < content.length * 0.92) {
+      return { content: compressed, mimeType: 'image/jpeg' };
+    }
+    return { content, mimeType };
+  } catch {
+    return { content, mimeType };
+  }
 }

@@ -15,7 +15,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.GENERATION_PROVIDER;
   delete process.env.AI_PROVIDER;
-  delete process.env.GRSAI_API_KEY;
   delete process.env.APIYI_API_KEY;
   delete process.env.APIYI_IMAGE_PROVIDER_ENABLED;
 });
@@ -24,13 +23,13 @@ describe('generation provider configuration', () => {
   it('always resolves image generation to API易 regardless of legacy client or env provider settings', async () => {
     vi.resetModules();
     process.env.GENERATION_PROVIDER = 'mock';
-    process.env.AI_PROVIDER = 'grsai-banana2';
+    process.env.AI_PROVIDER = 'gemini';
     const generationService = await import('./generationService');
 
     expect(generationService.getGenerationProviderName()).toBe('apiyi');
     expect(generationService.getGenerationProviderName({ aiProvider: 'mock' })).toBe('apiyi');
     expect(generationService.getGenerationProviderName({ aiProvider: 'apiyi-nano-banana2-edit' })).toBe('apiyi');
-    expect(generationService.getGenerationProviderName({ selectedProvider: 'grsai-banana2' })).toBe('apiyi');
+    expect(generationService.getGenerationProviderName({ selectedProvider: 'gemini' })).toBe('apiyi');
   });
 
   it('reports a single fixed API易 Nano Banana 2 backend channel', async () => {

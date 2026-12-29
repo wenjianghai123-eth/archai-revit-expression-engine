@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { NextFunction, Request, Response, Router } from 'express';
 import { getRequiredCurrentUser, requireAuth } from '../auth';
 import { createStoredFilename, fileStorageProvider, uploadsDir } from '../fileStorage';
+import { createThumbnailForImageBuffer } from '../image/thumbnailService';
 import { ApiResponse, apiError, apiOk } from '../http';
 import {
   assertModelConversionAvailable,
@@ -63,20 +64,27 @@ export function createAssetsRouter(options: { maxImageMb: number; maxModelMb: nu
 
       const extension = getImageExtension(uploadedFile.value.mimeType);
       const user = getRequiredCurrentUser(req);
-      const storedFile = await fileStorageProvider.uploadImage({
-        content: uploadedFile.value.content,
-        filename: createStoredFilename(extension),
-        mimeType: uploadedFile.value.mimeType,
-        userId: user.id,
-      });
+      const [storedFile, thumbnail] = await Promise.all([
+        fileStorageProvider.uploadImage({
+          content: uploadedFile.value.content,
+          filename: createStoredFilename(extension),
+          mimeType: uploadedFile.value.mimeType,
+          userId: user.id,
+        }),
+        createThumbnailForImageBuffer(uploadedFile.value.content, { userId: user.id, basename: 'upload' }),
+      ]);
 
-      const asset = await createImageAsset({
+      const createdAsset = await createImageAsset({
         userId: user.id,
         url: storedFile.url,
         filename: storedFile.filename,
         mimeType: storedFile.mimeType,
         size: storedFile.size,
       });
+
+      const asset: ImageAsset = thumbnail
+        ? { ...createdAsset, thumbnailUrl: thumbnail.url }
+        : createdAsset;
 
       res.status(201).json(apiOk({ asset }));
     } catch (error) {

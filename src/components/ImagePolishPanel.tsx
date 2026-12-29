@@ -474,7 +474,7 @@ export function ImagePolishPanel({
               <GenerationResultActions result={normalizedResult} featureName="质感提升" projectName={projectName} compact />
             </div>
           </div>
-          <div className="border-b border-slate-100 px-4 py-3"><NormalizedGenerationProgress result={normalizedResult} compact /></div>
+          <div className="border-b border-slate-100 px-4 py-3"><NormalizedGenerationProgress result={normalizedResult} compact onRetry={onGenerate} /></div>
           {downloadError ? <div className="border-b border-slate-100 px-4 py-2 text-xs font-semibold text-amber-700">{downloadError}</div> : null}
           {resultImageUrl && selectedResult && onSendResultToStep ? (
             <div className="border-b border-slate-100 bg-white/45 px-4 py-3">

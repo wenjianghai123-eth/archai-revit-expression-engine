@@ -174,7 +174,7 @@ describe('POST /api/generation-jobs asset ownership', () => {
         config: {
           step: 'free_reference_image',
           sourceImageAssetId: inputAsset.id,
-          aiProvider: 'grsai-banana2',
+          aiProvider: 'gemini',
           selectedProvider: 'mock',
           provider: 'mock',
           model: 'wrong-model',
