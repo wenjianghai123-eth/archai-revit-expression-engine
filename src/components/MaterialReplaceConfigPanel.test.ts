@@ -147,4 +147,15 @@ describe('MaterialReplaceConfigPanel', () => {
     }));
     expect(furnishingHtml).not.toContain('启用真实尺寸与拼缝控制');
   });
+
+  it('collapses secondary tiling and prompt-assistant controls inside an optional advanced drawer by default', () => {
+    const html = renderToStaticMarkup(React.createElement(MaterialReplaceConfigPanel, {
+      config: { ...DEFAULT_CONFIGS[GenerationStep.MaterialReplace] },
+      onUpdateConfig: () => undefined,
+    }));
+
+    expect(html).toContain('data-testid="material-replace-advanced-drawer"');
+    expect(html).toContain('高级材质与铺贴微调（可选）');
+    expect(html).not.toContain('data-testid="material-replace-advanced-drawer" open=""');
+  });
 });

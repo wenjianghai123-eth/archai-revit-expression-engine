@@ -1,4 +1,4 @@
-import { BookOpen, FileJson, Heart, RefreshCw, Settings2, Zap } from 'lucide-react';
+import { BookOpen, Download, FileJson, Heart, RefreshCw, Settings2, Zap } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { GenerationBatchItem, GenerationResultOption, GenerationStep, ResultSendTargetStep, SecondaryEditAction, StepState } from '../../types';
 import { buildResultImageFilename, downloadAsset, downloadJson, downloadFallbackMessage } from '../../utils/downloadAsset';
@@ -91,6 +91,36 @@ export function GenerationStatusPanel({
     resultImageUrl: previewImage,
   });
   const featureName = getGenerationStepDownloadLabel(step);
+  const activeResult = resultOptions.find(result => result.id === selectedResultId)
+    || resultOptions.find(result => result.isSelected)
+    || resultOptions[0]
+    || null;
+  const exportUrl = getOriginalResultImageUrl(activeResult, previewImage);
+  const exportAssetId = getOriginalResultAssetId(activeResult);
+  const [isPrimaryExporting, setIsPrimaryExporting] = useState(false);
+  const [primaryExportFeedback, setPrimaryExportFeedback] = useState<string | null>(null);
+
+  const handlePrimaryExport = async () => {
+    if (!exportUrl || isPrimaryExporting) return;
+    setIsPrimaryExporting(true);
+    setPrimaryExportFeedback(null);
+    try {
+      await downloadAsset(
+        { url: exportUrl, assetId: exportAssetId },
+        buildResultImageFilename({
+          projectName,
+          featureLabel: featureName,
+        }),
+      );
+      setPrimaryExportFeedback('已开始导出高清结果图');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      setPrimaryExportFeedback(message === downloadFallbackMessage ? downloadFallbackMessage : '导出失败，请稍后重试');
+    } finally {
+      setIsPrimaryExporting(false);
+    }
+  };
+  void onNextStep;
   return (
     <aside
       data-testid={layout === 'floor-plan' ? 'drawing-action-panel' : undefined}
@@ -157,13 +187,20 @@ export function GenerationStatusPanel({
         <button
           type="button"
           data-testid="generate-preview-button"
-          onClick={previewImage ? onNextStep : onGenerate}
-          disabled={!canGenerate && !previewImage}
+          onClick={previewImage ? () => { void handlePrimaryExport(); } : onGenerate}
+          disabled={previewImage ? (state.isGenerating || isPrimaryExporting) : !canGenerate}
           className="drawing-action-primary col-span-2 min-w-0 rounded-lg bg-slate-900 px-3 py-2.5 text-xs font-bold leading-tight text-white disabled:opacity-50"
         >
-          {state.isGenerating ? <><RefreshCw className="mr-1 inline h-4 w-4 animate-spin" />AI 生成中</> : previewImage ? '完成并导出' : <><Zap className="mr-1 inline h-4 w-4 text-blue-300" />生成预览</>}
+          {state.isGenerating
+            ? <><RefreshCw className="mr-1 inline h-4 w-4 animate-spin" />AI 生成中</>
+            : previewImage
+              ? <><Download className="mr-1 inline h-4 w-4 text-emerald-300" />{isPrimaryExporting ? '正在导出…' : '完成并导出'}</>
+              : <><Zap className="mr-1 inline h-4 w-4 text-blue-300" />生成预览</>}
         </button>
         </div>
+        {primaryExportFeedback ? (
+          <p className="mt-2 text-center text-xs font-semibold text-emerald-700">{primaryExportFeedback}</p>
+        ) : null}
         {!canGenerate && !previewImage && disabledReason ? (
           <p className="mt-2 text-center text-xs font-semibold text-amber-700">{disabledReason}</p>
         ) : null}

@@ -41,11 +41,11 @@ export const visibleFeatureIdsStorageKey = 'visibleFeatureIds';
 const blockedFeatureIds = new Set(['floorplan_to_3d']);
 
 export const defaultFeatureIds = [
-  'floor_plan_color',
+  'model_snapshot_render',
   'free_reference_image',
-  'material_replace',
-  'object_insert',
   'scheme_variant',
+  'material_replace',
+  'floor_plan_color',
   'image_polish',
 ] as const;
 
@@ -190,8 +190,8 @@ export const allFeatures: FeatureDefinition[] = [
   },
   {
     id: 'drawing_expression',
-    title: '图纸表达中心 · 快速表达',
-    desc: '保留经典入口，快速生成三维彩平、分析表达图和多方案彩平。',
+    title: '快速彩平（极速版）',
+    desc: '跳过分区识别，直接上传黑白平面图快速生成彩色平面、三维彩平或分析图。',
     input: '输入：黑白平面图',
     output: '输出：彩色图纸表达',
     step: GenerationStep.PlanColorize,
@@ -252,8 +252,8 @@ export const allFeatures: FeatureDefinition[] = [
   {
     id: 'model_snapshot_render',
     title: '白模快渲',
-    desc: '上传 3D 白模，选好角度，一键生成效果图。',
-    input: '输入：GLB / GLTF 白模',
+    desc: '上传 3D 白模或截图，两点透视取景、一键采集汇报四视角并快速渲染效果图。',
+    input: '输入：3D 白模 / 模型截图',
     output: '输出：建筑 / 室内效果图',
     step: GenerationStep.ModelSnapshotRender,
     componentName: 'ModelSnapshotRenderPanel',
@@ -275,9 +275,9 @@ export const allFeatures: FeatureDefinition[] = [
   {
     id: 'panorama_quick_render',
     title: '漫游全景快渲',
-    desc: '上传 GLB / GLTF 模型，漫游查看并捕捉当前全景视点。',
-    input: '输入：GLB / GLTF 模型',
-    output: '输出：全景视点 payload',
+    desc: '上传 3D 模型，室内漫游取景并生成 360° 全景效果图与沉浸分享链接。',
+    input: '输入：3D 模型（GLB / GLTF 等）',
+    output: '输出：360° 全景效果图与漫游视点',
     step: GenerationStep.PanoramaQuickRender,
     componentName: 'PanoramaQuickRenderPanel',
     icon: Camera,

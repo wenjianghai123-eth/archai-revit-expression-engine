@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,7 +13,9 @@ import {
   ImageIcon,
   Link2,
   Loader2,
+  MessageSquareText,
   PackageOpen,
+  Presentation,
   Repeat2,
   Share2,
   Sparkles,
@@ -27,9 +29,11 @@ import {
   getProject,
   listProjectEditSessions,
   listProjectGenerations,
+  listProjectShareFeedback,
   listProjectShareLinks,
   Project,
   revokeShareLink,
+  ShareFeedback,
   ShareLink,
 } from '../lib/api';
 import { buildResultImageFilename, downloadAsset, downloadFallbackMessage, downloadJson } from '../utils/downloadAsset';
@@ -41,6 +45,7 @@ import { ProjectReportPrintView } from './project/ProjectReportPrintView';
 import type { GenerationResultOption } from '../types';
 import { buildProjectReportKey, buildProjectReportPackage } from '../reporting/projectReport';
 import { downloadProjectReportArchive } from '../reporting/projectReportArchive';
+import { downloadProjectReportPptx } from '../reporting/projectReportPptx';
 
 interface ProjectDetailProps {
   projectId: string;
@@ -74,6 +79,7 @@ export function ProjectDetail({
   const [project, setProject] = useState<Project | null>(null);
   const [generations, setGenerations] = useState<GenerationRecord[]>([]);
   const [editSessions, setEditSessions] = useState<EditSessionDetail[]>([]);
+  const [shareFeedback, setShareFeedback] = useState<ShareFeedback[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createdShare, setCreatedShare] = useState<CreatedShareState | null>(null);
@@ -84,6 +90,7 @@ export function ProjectDetail({
   const [isDeletingProject, setIsDeletingProject] = useState(false);
   const [selectedReportKeys, setSelectedReportKeys] = useState<Record<string, boolean>>({});
   const [isPackagingReport, setIsPackagingReport] = useState(false);
+  const [isExportingPptx, setIsExportingPptx] = useState(false);
   const [reportExportMessage, setReportExportMessage] = useState<string | null>(null);
   const [reportExportError, setReportExportError] = useState<string | null>(null);
   const [reportExportedAt, setReportExportedAt] = useState<string | null>(
@@ -98,17 +105,19 @@ export function ProjectDetail({
       setError(null);
 
       try {
-        const [nextProject, nextGenerations, nextEditSessions, nextShareLinks] = await Promise.all([
+        const [nextProject, nextGenerations, nextEditSessions, nextShareLinks, nextShareFeedback] = await Promise.all([
           getProject(projectId),
           listProjectGenerations(projectId),
           listProjectEditSessions(projectId),
           listProjectShareLinks(projectId),
+          listProjectShareFeedback(projectId).catch(() => [] as ShareFeedback[]),
         ]);
 
         if (isMounted) {
           setProject(nextProject);
           setGenerations(nextGenerations);
           setEditSessions(nextEditSessions);
+          setShareFeedback(nextShareFeedback);
           const latestShare = nextShareLinks[0];
           setCreatedShare(latestShare ? {
             link: latestShare,
@@ -133,6 +142,36 @@ export function ProjectDetail({
       isMounted = false;
     };
   }, [projectId]);
+
+  const shareFeedbackByGeneration = useMemo(() => {
+    const map = new Map<string, ShareFeedback[]>();
+    for (const item of shareFeedback) {
+      const list = map.get(item.generationId) || [];
+      list.push(item);
+      map.set(item.generationId, list);
+    }
+    return map;
+  }, [shareFeedback]);
+
+  const handleStartContinuousEditFromFeedback = async (feedbackItem: ShareFeedback) => {
+    const generation = generations.find(item => item.id === feedbackItem.generationId);
+    if (!generation) return;
+    const candidates = getResultImages(generation);
+    const target = candidates.find(item => item.id === feedbackItem.resultId)
+      || candidates.find(item => item.isSelected)
+      || candidates[0];
+    if (!target) return;
+    await onStartContinuousEditResult({
+      ...target,
+      createdAt: generation.createdAt,
+      metadata: {
+        ...(target.metadata || {}),
+        sourceFeature: generation.step || generation.mode,
+        clientReviewNote: feedbackItem.comment,
+        clientReviewerName: feedbackItem.reviewerName,
+      },
+    }, `${project?.name || '方案'} · 响应${feedbackItem.reviewerName}意见`);
+  };
 
   const reportOptions = useMemo(() => buildReportOptions(generations), [generations]);
   const selectedReportOptions = reportOptions.filter(option => selectedReportKeys[option.key]);
@@ -223,8 +262,8 @@ export function ProjectDetail({
       markReportExported();
       setReportExportMessage(
         result.skippedImages
-          ? `汇报包已生成：包含 ${result.includedImages} 张图片，${result.skippedImages} 张图片读取失败，JSON 中仍保留其资产信息。`
-          : `汇报包已生成，包含 JSON 元数据和 ${result.includedImages} 张图片。`,
+          ? `ZIP 汇报包已生成：包含 ${result.includedImages} 张高清原图与汇报说明，${result.skippedImages} 张图片读取失败（元数据已保留）。`
+          : `ZIP 汇报包已生成，包含 ${result.includedImages} 张高清原图、汇报说明与元数据。`,
       );
     } catch (packageError) {
       console.error('[project-report] package export failed', {
@@ -234,6 +273,30 @@ export function ProjectDetail({
       setReportExportError('生成汇报包失败，请稍后重试或先下载 JSON 元数据。');
     } finally {
       setIsPackagingReport(false);
+    }
+  };
+
+  const handleDownloadReportPptx = async () => {
+    if (!reportData || isExportingPptx) return;
+    setIsExportingPptx(true);
+    setReportExportError(null);
+    setReportExportMessage(null);
+    try {
+      const result = await downloadProjectReportPptx(reportData);
+      markReportExported();
+      setReportExportMessage(
+        result.skippedImages
+          ? `16:9 汇报 PPTX 已生成（共 ${result.slideCount} 页，含 ${result.includedImages} 张原图，${result.skippedImages} 张读取跳过），可在 PowerPoint / WPS 直接编辑。`
+          : `16:9 汇报 PPTX 已生成（共 ${result.slideCount} 页，含 ${result.includedImages} 张高清原图），可在 PowerPoint / WPS 直接编辑。`,
+      );
+    } catch (pptxError) {
+      console.error('[project-report-pptx] export failed', {
+        projectId,
+        error: pptxError instanceof Error ? pptxError.message : String(pptxError),
+      });
+      setReportExportError('生成 16:9 汇报 PPTX 失败，请稍后重试或改用 ZIP 汇报包。');
+    } finally {
+      setIsExportingPptx(false);
     }
   };
 
@@ -354,6 +417,7 @@ export function ProjectDetail({
                     key={generation.id}
                     generation={generation}
                     projectName={project?.name || null}
+                    feedbackItems={shareFeedbackByGeneration.get(generation.id) || []}
                     selectedReportKeys={selectedReportKeys}
                     onToggleReportOption={handleToggleReportOption}
                     onStartContinuousEditResult={onStartContinuousEditResult}
@@ -369,11 +433,13 @@ export function ProjectDetail({
               selectedCount={selectedReportOptions.length}
               reportData={reportData}
               isPackaging={isPackagingReport}
+              isExportingPptx={isExportingPptx}
               exportMessage={reportExportMessage}
               exportError={reportExportError}
               onPrint={handlePrintReport}
               onDownloadJson={handleDownloadReportJson}
               onDownloadPackage={() => void handleDownloadReportPackage()}
+              onDownloadPptx={() => void handleDownloadReportPptx()}
               onSelectAll={() => handleSetAllReportOptions(true)}
               onSelectNone={() => handleSetAllReportOptions(false)}
             />
@@ -387,6 +453,11 @@ export function ProjectDetail({
               onCreateShare={handleCreateShare}
               onCopyShare={handleCopyShare}
               onRevokeShare={handleRevokeShare}
+            />
+
+            <ClientFeedbackPanel
+              feedback={shareFeedback}
+              onReviseFromFeedback={item => void handleStartContinuousEditFromFeedback(item)}
             />
 
             <div className="arch-card p-4">
@@ -421,12 +492,14 @@ export function ProjectDetail({
 function GenerationCard({
   generation,
   projectName,
+  feedbackItems = [],
   selectedReportKeys,
   onToggleReportOption,
   onStartContinuousEditResult,
 }: {
   generation: GenerationRecord;
   projectName?: string | null;
+  feedbackItems?: ShareFeedback[];
   selectedReportKeys: Record<string, boolean>;
   onToggleReportOption: (key: string) => void;
   onStartContinuousEditResult: (result: GenerationResultOption, label: string) => Promise<void>;
@@ -500,6 +573,17 @@ function GenerationCard({
             ) : null}
             <span className="arch-pill">{generation.provider}</span>
             <span className="arch-pill">{generation.status === 'succeeded' ? '成功' : '失败'}</span>
+            {feedbackItems[0] ? (
+              <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                feedbackItems[0].decision === 'approved'
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : feedbackItems[0].decision === 'needs_revision'
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-blue-50 text-blue-700'
+              }`}>
+                客户：{feedbackItems[0].decision === 'approved' ? '已认可定稿' : feedbackItems[0].decision === 'needs_revision' ? '需局部修改' : '备选收藏'}（{feedbackItems.length}）
+              </span>
+            ) : null}
           </div>
           <span className="text-xs font-semibold text-slate-400">{formatDate(generation.createdAt)}</span>
         </div>
@@ -586,11 +670,13 @@ function ReportExportPanel({
   selectedCount,
   reportData,
   isPackaging,
+  isExportingPptx,
   exportMessage,
   exportError,
   onPrint,
   onDownloadJson,
   onDownloadPackage,
+  onDownloadPptx,
   onSelectAll,
   onSelectNone,
 }: {
@@ -598,11 +684,13 @@ function ReportExportPanel({
   selectedCount: number;
   reportData: ReturnType<typeof buildProjectReportPackage> | null;
   isPackaging: boolean;
+  isExportingPptx: boolean;
   exportMessage: string | null;
   exportError: string | null;
   onPrint: () => void;
   onDownloadJson: () => void;
   onDownloadPackage: () => void;
+  onDownloadPptx: () => void;
   onSelectAll: () => void;
   onSelectNone: () => void;
 }) {
@@ -633,20 +721,26 @@ function ReportExportPanel({
         </div>
       ) : null}
       <div className="mt-4 space-y-2">
-        <button onClick={onPrint} disabled={selectedCount === 0} className="arch-button-primary w-full">
-          <FileDown className="h-4 w-4" />
-          浏览器打印 PDF
+        <button onClick={onDownloadPptx} disabled={selectedCount === 0 || isExportingPptx} className="arch-button-primary w-full justify-center">
+          {isExportingPptx ? <Loader2 className="h-4 w-4 animate-spin" /> : <Presentation className="h-4 w-4" />}
+          {isExportingPptx ? '正在排版 16:9 PPTX…' : '导出 16:9 建筑汇报 PPTX'}
         </button>
         <button onClick={onDownloadPackage} disabled={selectedCount === 0 || isPackaging} className="arch-button-secondary w-full justify-center">
           {isPackaging ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackageOpen className="h-4 w-4" />}
-          {isPackaging ? '正在整理图片文件…' : '下载结构化汇报包'}
+          {isPackaging ? '正在打包 ZIP 汇报包…' : '下载 ZIP 汇报包'}
         </button>
-        <button onClick={onDownloadJson} disabled={selectedCount === 0} className="arch-button-secondary w-full justify-center">
-          <FileJson className="h-4 w-4" />
-          下载 JSON 元数据
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={onPrint} disabled={selectedCount === 0} className="arch-button-secondary justify-center">
+            <FileDown className="h-4 w-4" />
+            打印 PDF
+          </button>
+          <button onClick={onDownloadJson} disabled={selectedCount === 0} className="arch-button-secondary justify-center">
+            <FileJson className="h-4 w-4" />
+            JSON 元数据
+          </button>
+        </div>
       </div>
-      <p className="mt-3 text-[10px] leading-4 text-slate-400">汇报包为 TAR 格式，包含 `project-report.json` 与 `images/` 图片目录。</p>
+      <p className="mt-3 text-[10px] leading-4 text-slate-400">支持 16:9 可编辑建筑汇报 PPTX（封面/总览/前后对比页/评审封底），以及 Windows/macOS 原生可开的 ZIP 原图包。</p>
       {exportMessage ? <p className="mt-3 text-xs font-semibold text-emerald-700">{exportMessage}</p> : null}
       {exportError ? <p className="mt-3 text-xs font-semibold text-red-700">{exportError}</p> : null}
     </div>
@@ -720,6 +814,73 @@ function SharePanel({
 
       {shareMessage ? <p className="mt-3 text-xs font-semibold text-emerald-600">{shareMessage}</p> : null}
       {shareError ? <p className="mt-3 text-xs font-semibold text-red-600">{shareError}</p> : null}
+    </div>
+  );
+}
+
+function ClientFeedbackPanel({
+  feedback,
+  onReviseFromFeedback,
+}: {
+  feedback: ShareFeedback[];
+  onReviseFromFeedback: (item: ShareFeedback) => void;
+}) {
+  const approvedCount = feedback.filter(item => item.decision === 'approved').length;
+  const revisionCount = feedback.filter(item => item.decision === 'needs_revision').length;
+
+  return (
+    <div className="arch-card p-4">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">客户评审反馈</h2>
+          <p className="mt-1 text-xs leading-5 text-slate-500">甲方在分享页提交的定稿确认与局部修改批注。</p>
+        </div>
+        <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
+          <MessageSquareText className="h-4 w-4" />
+        </div>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] font-bold">
+        <span className="rounded-xl bg-emerald-50 px-3 py-2 text-emerald-700">已定稿 {approvedCount}</span>
+        <span className="rounded-xl bg-amber-50 px-3 py-2 text-amber-700">待改稿 {revisionCount}</span>
+      </div>
+
+      {feedback.length === 0 ? (
+        <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+          暂无客户评审记录。发送上方分享链接给甲方即可在线选稿与批注。
+        </p>
+      ) : (
+        <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1 custom-scrollbar">
+          {feedback.map(item => (
+            <div key={item.id} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800">{item.reviewerName}</span>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  item.decision === 'approved'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : item.decision === 'needs_revision'
+                      ? 'bg-amber-100 text-amber-700'
+                      : 'bg-blue-100 text-blue-700'
+                }`}>
+                  {item.decision === 'approved' ? '认可定稿' : item.decision === 'needs_revision' ? '需修改' : '备选收藏'}
+                </span>
+              </div>
+              <p className="mt-1.5 leading-5 text-slate-600">{item.comment}</p>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-400">{formatDate(item.createdAt)}</span>
+                <button
+                  type="button"
+                  onClick={() => onReviseFromFeedback(item)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-slate-800"
+                >
+                  <Repeat2 className="h-3 w-3" />
+                  按此意见改稿
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

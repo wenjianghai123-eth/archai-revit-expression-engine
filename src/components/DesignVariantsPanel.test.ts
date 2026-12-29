@@ -162,6 +162,27 @@ describe('DesignVariantsPanel', () => {
     expect(html).toContain('汇报说明');
     expect(html).toContain('源自结果');
   });
+
+  it('supports 1K fast exploration / 4K final toggle, collapsed constraints drawer, and one-click 4K upscale on cards', () => {
+    const html = renderToStaticMarkup(React.createElement(DesignVariantsPanel, {
+      ...defaultProps,
+      state: createState({ batchCount: 2 }),
+      resultOptions: [
+        { id: 'a', imageUrl: 'data:image/png;base64,a', isSelected: true, isFavorite: false, variantLabel: '方案 A' },
+      ],
+      selectedResultId: 'a',
+      previewImage: 'data:image/png;base64,a',
+      onSendResultToStep: () => undefined,
+    }));
+
+    expect(html).toContain('data-testid="design-variants-quality-tier"');
+    expect(html).toContain('1K 极速试方向');
+    expect(html).toContain('4K 高清直出');
+    expect(html).toContain('data-testid="design-variants-constraints-drawer"');
+    expect(html).toContain('一键升 4K 定稿');
+    expect(html).toContain('导出 16:9 PPTX');
+    expect(html).toContain('Ctrl+V');
+  });
 });
 
 function createState(config: Partial<StepState['config']>): StepState {

@@ -13,6 +13,7 @@ const baseProps = {
   historyItems: [],
   onStartCreate: vi.fn(),
   onStartScenario: vi.fn(),
+  onOpenContinuousEdit: vi.fn(),
   onOpenTemplates: vi.fn(),
   onOpenAssets: vi.fn(),
   onOpenHistory: vi.fn(),
@@ -50,14 +51,17 @@ afterEach(() => {
 });
 
 describe('CreativeHome', () => {
-  it('renders the six default features and routes a feature click to its existing GenerationStep', () => {
+  it('renders the six default features with flagship 3D render and continuous edit shortcut', () => {
     const view = renderHome();
-    for (const label of ['图纸表达中心', '自由参考生图', '材质软装替换', '元素植入', '方案变体', '质感提升']) {
+    for (const label of ['白模快渲', '自由参考生图', '方案变体', '材质软装替换', '图纸表达中心', '质感提升']) {
       expect(view.textContent).toContain(label);
     }
 
     click(findButton(view, '自由参考生图'));
     expect(baseProps.onStartCreate).toHaveBeenCalledWith(GenerationStep.FreeReferenceImage);
+
+    click(findButton(view, '画布连续改稿'));
+    expect(baseProps.onOpenContinuousEdit).toHaveBeenCalledTimes(1);
   });
 
   it('opens feature management and preserves optional feature add/remove storage', () => {

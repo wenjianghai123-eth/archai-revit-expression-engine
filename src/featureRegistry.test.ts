@@ -3,13 +3,14 @@ import { allFeatures, defaultFeatureIds, getVisibleFeatures } from './featureReg
 import { GenerationStep } from './types';
 
 describe('feature registry product metadata', () => {
-  it('keeps the six default capabilities and their existing steps', () => {
+  it('keeps the six default capabilities with 3D white-model render promoted first', () => {
     const visible = getVisibleFeatures([]);
     expect(visible.map(feature => feature.id)).toEqual([...defaultFeatureIds]);
     expect(visible).toHaveLength(6);
+    expect(visible[0]?.id).toBe('model_snapshot_render');
   });
 
-  it('keeps real cases primary with original UI, demo and local final fallbacks', () => {
+  it('keeps real cases primary with clean Chinese user-facing copy', () => {
     for (const feature of allFeatures) {
       expect(feature.category).toBeTruthy();
       expect(feature.scenarios?.length).toBeGreaterThan(0);
@@ -21,6 +22,7 @@ describe('feature registry product metadata', () => {
       expect(feature.fallbackImage).toContain('images.unsplash.com');
       expect(feature.finalFallbackImage?.startsWith('/cases/fallback-')).toBe(true);
       expect(feature.imageAlt).toBeTruthy();
+      expect(feature.output.toLowerCase()).not.toContain('payload');
     }
   });
 

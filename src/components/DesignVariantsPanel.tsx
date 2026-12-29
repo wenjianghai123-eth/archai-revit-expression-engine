@@ -1,4 +1,4 @@
-import { Download, FileText, Heart, ImagePlus, LayoutGrid, Printer, RefreshCcw, Sparkles, Star, Trash2 } from 'lucide-react';
+import { Download, FileText, Heart, ImagePlus, LayoutGrid, Presentation, Printer, RefreshCcw, Sparkles, Star, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { DesignVariantBatchCount, DesignVariantMatrixItem, DesignVariantVariableKey, GenerationConfig, GenerationResultOption, GenerationStep, ResultSendTargetStep, SecondaryEditAction, StepState, UploadedImage, VariantLock, VariantStyleKey } from '../types';
 import {
@@ -23,6 +23,8 @@ import { readAssetImageUrl } from '../utils/assetUrl';
 import { downloadImageFile } from '../utils/downloadImageFile';
 import { GenerationResultActions } from './common/GenerationResultActions';
 import { NormalizedGenerationProgress } from './common/GenerationProgress';
+import { downloadProjectReportPptx } from '../reporting/projectReportPptx';
+import type { ProjectReportImage, ProjectReportPackage, ProjectReportScheme } from '../reporting/projectReport';
 
 interface DesignVariantsPanelProps {
   state: StepState;
@@ -120,8 +122,10 @@ export function DesignVariantsPanel({
   const [exportMode, setExportMode] = useState<'compare' | 'report' | null>(null);
   const [compareResultIds, setCompareResultIds] = useState<string[]>([]);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
+  const [isExportingPptx, setIsExportingPptx] = useState(false);
   const [downloadAllMessage, setDownloadAllMessage] = useState<string | null>(null);
   const batchCount = readBatchCount(state.config.batchCount);
+  const outputTier: '1K' | '4K' = state.config.apiyiImageSize === '4K' ? '4K' : '1K';
   const selectedStylePresets = useMemo(() => assignDesignVariantStylePresets(batchCount, state.config.variantStyles), [batchCount, state.config.variantStyles]);
   const selectedStyles = useMemo(() => selectedStylePresets.map(preset => preset.id), [selectedStylePresets]);
   const variantNames = resolveVariantNames(state.config, batchCount);
@@ -147,15 +151,22 @@ export function DesignVariantsPanel({
     if (!Array.isArray(state.config.variantMatrixVariables)) patch.variantMatrixVariables = activeMatrixVariables;
     if (!Array.isArray(state.config.variantVariableLocks)) patch.variantVariableLocks = [];
     if (!Array.isArray(state.config.variantLocks)) patch.variantLocks = variantLocks;
-    if (state.config.apiyiImageSize !== '4K') patch.apiyiImageSize = '4K';
-    if (state.config.qualityMode !== 'high') patch.qualityMode = 'high';
+    if (state.config.apiyiImageSize !== '1K' && state.config.apiyiImageSize !== '4K') patch.apiyiImageSize = '1K';
+    if (!state.config.qualityMode) patch.qualityMode = outputTier === '4K' ? 'high' : 'fast';
     if (Object.keys(patch).length === 0) return;
     const nextConfig = { ...state.config, ...patch, variantMatrix: undefined };
     onUpdateConfig({
       ...patch,
       variantMatrix: resolveDesignVariantMatrix(nextConfig, batchCount),
     });
-  }, [activeMatrixVariables, batchCount, onUpdateConfig, selectedStyles, state.config, variantLocks, variantNames]);
+  }, [activeMatrixVariables, batchCount, onUpdateConfig, outputTier, selectedStyles, state.config, variantLocks, variantNames]);
+
+  const handleOutputTierChange = (tier: '1K' | '4K') => {
+    onUpdateConfig({
+      apiyiImageSize: tier,
+      qualityMode: tier === '4K' ? 'high' : 'fast',
+    });
+  };
 
   const handleBatchCountChange = (nextBatchCount: DesignVariantBatchCount) => {
     const nextPresets = assignDesignVariantStylePresets(nextBatchCount, selectedStyles);
@@ -171,8 +182,8 @@ export function DesignVariantsPanel({
       variantStyles: nextStyles,
       variantNames: resolveVariantNames(nextConfig, nextBatchCount),
       variantMatrix: resolveDesignVariantMatrix(nextConfig, nextBatchCount),
-      apiyiImageSize: '4K',
-      qualityMode: 'high',
+      apiyiImageSize: outputTier,
+      qualityMode: outputTier === '4K' ? 'high' : 'fast',
     });
   };
 
@@ -183,8 +194,8 @@ export function DesignVariantsPanel({
       batchCount,
       variantStyles: nextStyles,
       variantMatrix: resolveDesignVariantMatrix(nextConfig, batchCount),
-      apiyiImageSize: '4K',
-      qualityMode: 'high',
+      apiyiImageSize: outputTier,
+      qualityMode: outputTier === '4K' ? 'high' : 'fast',
     });
   };
 
@@ -208,8 +219,8 @@ export function DesignVariantsPanel({
       variantStyles: styles,
       variantNames,
       variantMatrix: resolveDesignVariantMatrix(nextConfig, batchCount),
-      apiyiImageSize: '4K',
-      qualityMode: 'high',
+      apiyiImageSize: outputTier,
+      qualityMode: outputTier === '4K' ? 'high' : 'fast',
     });
   };
 
@@ -279,6 +290,95 @@ export function DesignVariantsPanel({
     }
   };
 
+  const handleExportPptx = async () => {
+    if (isExportingPptx || resultOptions.length === 0) return;
+    setIsExportingPptx(true);
+    setDownloadAllMessage(null);
+    try {
+      const nowIso = new Date().toISOString();
+      const sourceReportImage: ProjectReportImage | undefined = sourceImageUrl
+        ? {
+            id: state.inputImage?.id || 'variant-source',
+            role: 'source',
+            title: state.inputImage?.name || '原始空间参考',
+            assetId: state.inputImage?.assetId,
+            url: sourceImageUrl,
+            filename: state.inputImage?.name || 'source.png',
+            createdAt: nowIso,
+          }
+        : undefined;
+      const schemes: ProjectReportScheme[] = resultOptions.map((result, index) => {
+        const variantIndex = typeof result.variantIndex === 'number' ? result.variantIndex : index;
+        const title = result.variantName || result.variantLabel || variantNames[variantIndex] || readVariantLabel(variantIndex);
+        const styleLabel = result.variantStyleLabel || readVariantStyleLabel(result.variantStyle || selectedStyles[variantIndex]);
+        const resultImage: ProjectReportImage = {
+          id: result.id,
+          role: result.isSelected ? 'primary' : 'candidate',
+          title,
+          assetId: getOriginalResultAssetId(result),
+          url: getOriginalResultImageUrl(result, result.imageUrl),
+          filename: `${title}.png`,
+          createdAt: result.createdAt || nowIso,
+        };
+        return {
+          id: result.id,
+          sourceType: 'generation-result',
+          title,
+          feature: `方案变体 · ${styleLabel}`,
+          description: result.designDescription || result.reportNarrative || `${title}（${styleLabel}）空间设计方向`,
+          prompt: state.config.customPrompt || undefined,
+          differenceSummary: result.differenceSummary || undefined,
+          materialSummary: [],
+          sourceImage: sourceReportImage,
+          resultImage,
+          isPrimary: Boolean(result.isSelected),
+          isFavorite: Boolean(result.isFavorite),
+          createdAt: result.createdAt || nowIso,
+        };
+      });
+      const imageFiles: ProjectReportImage[] = [
+        ...(sourceReportImage ? [sourceReportImage] : []),
+        ...schemes.map(item => item.resultImage),
+      ];
+      const reportPackage: ProjectReportPackage = {
+        schemaVersion: 'archai.project-report.v1',
+        id: `variants-pptx-${Date.now()}`,
+        generatedAt: nowIso,
+        project: {
+          id: projectName || 'design-variants',
+          name: `${projectName || '空间方案'} · 多方案比选汇报`,
+          objective: state.config.customPrompt?.trim() || `基于同一原始空间对比 ${schemes.length} 种设计风格与材质灯光方向。`,
+          status: 'active',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        cover: schemes.find(item => item.isPrimary)?.resultImage || schemes[0]?.resultImage || null,
+        sourceImages: sourceReportImage ? [sourceReportImage] : [],
+        candidateSchemes: schemes,
+        comparisons: [],
+        materialNotes: [],
+        modificationHistory: [],
+        primaryScheme: schemes.find(item => item.isPrimary) || schemes[0] || null,
+        sharing: { status: 'not-created' },
+        imageFiles,
+        summary: {
+          sourceImageCount: sourceReportImage ? 1 : 0,
+          candidateSchemeCount: schemes.length,
+          comparisonCount: sourceReportImage ? schemes.length : 0,
+          materialNoteCount: 0,
+          modificationCount: 0,
+          imageFileCount: imageFiles.length,
+        },
+      };
+      const exported = await downloadProjectReportPptx(reportPackage);
+      setDownloadAllMessage(`已导出 16:9 汇报 PPTX（共 ${exported.slideCount} 页，含 ${exported.includedImages} 张原图）`);
+    } catch (error) {
+      setDownloadAllMessage(error instanceof Error ? error.message : '导出 PPTX 失败，请稍后重试。');
+    } finally {
+      setIsExportingPptx(false);
+    }
+  };
+
   const exportPayload = {
     inputImage: state.inputImage,
     results: resultOptions,
@@ -302,6 +402,10 @@ export function DesignVariantsPanel({
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => void handleExportPptx()} disabled={resultOptions.length === 0 || isExportingPptx} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800 disabled:opacity-45">
+              <Presentation className="h-4 w-4" />
+              {isExportingPptx ? '正在生成 PPTX…' : '导出 16:9 PPTX'}
+            </button>
             <button type="button" onClick={() => setExportMode('compare')} disabled={resultOptions.length === 0} className="inline-flex items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">
               <Printer className="h-4 w-4" />
               导出对比页
@@ -329,6 +433,7 @@ export function DesignVariantsPanel({
                 <button type="button" onClick={onUploadInput} className="mt-3 flex aspect-video w-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-sm font-bold text-slate-500 hover:border-blue-300 hover:bg-blue-50">
                   <ImagePlus className="mb-2 h-7 w-7" />
                   上传原图
+                  <span className="mt-1 text-[11px] font-medium text-slate-400">支持点击选择或 Ctrl+V 直接粘贴截图</span>
                 </button>
               )}
               {uploadError ? <p className="mt-2 text-xs font-semibold text-red-600">{uploadError}</p> : null}
@@ -346,6 +451,39 @@ export function DesignVariantsPanel({
                 ))}
               </div>
             </ControlGroup>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm" data-testid="design-variants-quality-tier">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-500">出图节奏（快试 / 定稿）</p>
+                <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700">推荐先 1K 试方向</span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleOutputTierChange('1K')}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    outputTier === '1K'
+                      ? 'border-blue-600 bg-blue-50 text-blue-900 shadow-sm'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-200'
+                  }`}
+                >
+                  <span className="block text-xs font-black">1K 极速试方向</span>
+                  <span className="mt-0.5 block text-[10px] leading-4 opacity-80">出图更快，选中满意方案后再一键升 4K</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOutputTierChange('4K')}
+                  className={`rounded-xl border p-2.5 text-left transition ${
+                    outputTier === '4K'
+                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  <span className="block text-xs font-black">4K 高清直出</span>
+                  <span className="mt-0.5 block text-[10px] leading-4 opacity-80">电影级细节（{designVariantQualityPreset}）</span>
+                </button>
+              </div>
+            </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-center justify-between gap-3">
@@ -368,33 +506,43 @@ export function DesignVariantsPanel({
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs font-bold text-slate-500">允许变化</p>
-              <div className="mt-3 grid gap-2">
-                {variantAllowedChangeOptions.map(option => (
-                  <CheckboxOption
-                    key={option.key}
-                    label={option.label}
-                    checked={activeMatrixVariables.includes(option.key)}
-                    onChange={checked => handleAllowedChangeChange(option.key, checked)}
-                  />
-                ))}
+            <details
+              data-testid="design-variants-constraints-drawer"
+              className="rounded-lg border border-slate-200 bg-white shadow-sm"
+            >
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-4 text-xs font-black text-slate-700 select-none">
+                <span>高级控图约束（允许变化 / 严格保持）</span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500">已锁结构 · 展开</span>
+              </summary>
+              <div className="space-y-4 border-t border-slate-100 p-4">
+                <div>
+                  <p className="text-xs font-bold text-slate-500">允许变化</p>
+                  <div className="mt-2.5 grid gap-2">
+                    {variantAllowedChangeOptions.map(option => (
+                      <CheckboxOption
+                        key={option.key}
+                        label={option.label}
+                        checked={activeMatrixVariables.includes(option.key)}
+                        onChange={checked => handleAllowedChangeChange(option.key, checked)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-500">严格保持</p>
+                  <div className="mt-2.5 grid gap-2">
+                    {strictKeepOptions.map(option => (
+                      <CheckboxOption
+                        key={option.value}
+                        label={option.label}
+                        checked={variantLocks.includes(option.value)}
+                        onChange={checked => handleVariantLockChange(option.value, checked)}
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-xs font-bold text-slate-500">严格保持</p>
-              <div className="mt-3 grid gap-2">
-                {strictKeepOptions.map(option => (
-                  <CheckboxOption
-                    key={option.value}
-                    label={option.label}
-                    checked={variantLocks.includes(option.value)}
-                    onChange={checked => handleVariantLockChange(option.value, checked)}
-                  />
-                ))}
-              </div>
-            </div>
+            </details>
 
             <label className="block rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
               <span className="text-xs font-bold text-slate-500">Prompt</span>
@@ -417,10 +565,13 @@ export function DesignVariantsPanel({
                 ))}
                 <p><span className="font-bold text-slate-800">允许变化：</span>{readAllowedChangesLabel(activeMatrixVariables)}</p>
                 <p><span className="font-bold text-slate-800">严格保持：</span>{readStrictKeepLabel(variantLocks)}</p>
-                <p><span className="font-bold text-slate-800">质量策略：</span>电影级高质量 / 4K输出</p>
+                <p><span className="font-bold text-slate-800">质量策略：</span>{outputTier === '4K' ? '电影级高质量 / 4K输出' : '1K 极速试方向（选中可一键升 4K）'}</p>
               </div>
-              {!state.inputImage ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">请先上传原图。</p> : null}
-              {disabledReason && !canGenerate && !state.isGenerating ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">{disabledReason}</p> : null}
+              {disabledReason && !canGenerate && !state.isGenerating
+                ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">{disabledReason}</p>
+                : !state.inputImage
+                  ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">请先上传原图。</p>
+                  : null}
               {state.generationError ? <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-bold leading-5 text-rose-700">{state.generationError}</p> : null}
               <button type="button" onClick={onGenerate} disabled={!canGenerate} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-black text-white disabled:cursor-not-allowed disabled:opacity-45">
                 <Sparkles className={`h-4 w-4 ${state.isGenerating ? 'animate-pulse' : ''}`} />
@@ -501,8 +652,8 @@ export function DesignVariantsPanel({
                 <SummaryItem label="方案风格" value={selectedStylePresets.map(preset => preset.name).join('、')} />
                 <SummaryItem label="预计算力点" value={`${batchCount} 点`} />
                 <SummaryItem label="输出比例" value={state.config.targetAspectRatio || state.config.aspectRatio || '16:9'} />
-                <SummaryItem label="输出尺寸" value="4K" />
-                <SummaryItem label="质量策略" value={designVariantQualityPreset} />
+                <SummaryItem label="输出尺寸" value={outputTier === '4K' ? '4K' : '1K（可升 4K）'} />
+                <SummaryItem label="质量策略" value={outputTier === '4K' ? designVariantQualityPreset : `fast-1k / ${designVariantQualityPreset}`} />
                 <SummaryItem label="当前项目" value={projectName || '未命名项目'} />
               </div>
               <NormalizedGenerationProgress result={normalizedResult} />
@@ -676,6 +827,16 @@ function VariantCard({ result, index, active, style, fallbackName, projectName, 
         {downloadMessage ? <p className="text-xs font-semibold text-emerald-700">{downloadMessage}</p> : null}
         {downloadError ? <p className="text-xs font-semibold text-amber-700">{downloadError}</p> : null}
         <div className="flex flex-wrap gap-2">
+          {onSend ? (
+            <button
+              type="button"
+              onClick={() => onSend(GenerationStep.ImagePolish)}
+              className="inline-flex items-center gap-1 rounded-md bg-cyan-50 px-2.5 py-1 text-xs font-black text-cyan-800 transition hover:bg-cyan-100"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              一键升 4K 定稿
+            </button>
+          ) : null}
           <button type="button" onClick={onContinueEdit} className="inline-flex items-center gap-1 text-xs font-bold text-blue-700"><Star className="h-3.5 w-3.5" />继续编辑</button>
           {onRetry ? (
             <button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-xs font-bold text-slate-700">
@@ -818,7 +979,7 @@ function ControlGroup({ title, children }: { title: string; children: ReactNode 
 }
 
 function SegmentedButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
-  return <button type="button" onClick={onClick} className={`rounded-md px-3 py-2 text-sm font-bold ${active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{label}</button>;
+  return <button type="button" onClick={onClick} className={`whitespace-nowrap rounded-md px-1.5 py-2 text-xs font-bold ${active ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{label}</button>;
 }
 
 function StyleAssignmentRow({ index, preset, selectedStyles, onChange }: { index: number; preset: StylePreset; selectedStyles: VariantStyleKey[]; onChange: (style: VariantStyleKey) => void }) {

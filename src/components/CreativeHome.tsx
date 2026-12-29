@@ -25,6 +25,7 @@ interface CreativeHomeProps {
   historyItems: GenerationHistoryItem[];
   onStartCreate: (step?: GenerationStep) => void;
   onStartScenario?: (scenarioId: string, step: GenerationStep) => void;
+  onOpenContinuousEdit?: () => void;
   onOpenTemplates: () => void;
   onOpenAssets: () => void;
   onOpenHistory: () => void;
@@ -39,6 +40,7 @@ export function CreativeHome({
   historyItems,
   onStartCreate,
   onStartScenario,
+  onOpenContinuousEdit,
   onOpenTemplates,
   onOpenAssets,
   onOpenHistory,
@@ -93,6 +95,7 @@ export function CreativeHome({
           showcaseCase={showcaseCases[0]}
           onStart={() => handleStartFeature(visibleFeatures[0])}
           onStartScenario={handleStartScenario}
+          onOpenContinuousEdit={onOpenContinuousEdit}
           onOpenDemo={demoEnabled ? () => setIsShowcaseDemoOpen(true) : undefined}
         />
 

@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { uploadImageAsset } from '../lib/api';
 import {
   DEFAULT_IMAGE_POLISH_CONTROLS,
+  IMAGE_POLISH_ASPECT_RATIO_OPTIONS,
   IMAGE_POLISH_ELEMENT_LEVEL_OPTIONS,
   IMAGE_POLISH_CONTROL_LEVEL_OPTIONS,
   IMAGE_POLISH_CONTROL_OPTIONS,
@@ -10,6 +11,7 @@ import {
   IMAGE_POLISH_PRESERVE_STRICTNESS_OPTIONS,
   type ImagePolishOptions,
   isImagePolishMaterializationMode,
+  normalizeImagePolishAspectRatio,
   resolveImagePolishControls,
   resolveImagePolishMode,
   resolveImagePolishOptions,
@@ -26,6 +28,7 @@ import { ContinuousEditAction, ResultSendActions } from './workspace/SecondaryEd
 import { normalizeStepGenerationResult } from '../utils/normalizeGenerationResult';
 import { GenerationResultActions } from './common/GenerationResultActions';
 import { NormalizedGenerationProgress } from './common/GenerationProgress';
+import { useClipboardImagePaste } from '../hooks/useClipboardImagePaste';
 
 interface ImagePolishPanelProps {
   state: StepState;
@@ -74,14 +77,15 @@ export function ImagePolishPanel({
   const imagePolishMode = resolveImagePolishMode(state.config.imagePolishMode, state.config.enhanceMaterials === true);
   const imagePolishControls = resolveImagePolishControls(state.config.imagePolishControls, imagePolishMode);
   const imagePolishOptions = resolveImagePolishOptions(state.config);
-  const taskSummary = buildImagePolishTaskSummary(imagePolishMode, imagePolishOptions);
+  const imagePolishAspectRatio = normalizeImagePolishAspectRatio(state.config.aspectRatio);
+  const taskSummary = buildImagePolishTaskSummary(imagePolishMode, imagePolishOptions, imagePolishAspectRatio);
 
   const updateImagePolishOptions = (patch: Partial<ImagePolishOptions>) => {
     const nextOptions = resolveImagePolishOptions({ ...imagePolishOptions, ...patch });
-    onUpdateConfig(createImagePolishConfigPatch(sourceImage?.assetId, imagePolishMode, imagePolishControls, nextOptions));
+    onUpdateConfig(createImagePolishConfigPatch(sourceImage?.assetId, imagePolishMode, imagePolishControls, nextOptions, imagePolishAspectRatio));
   };
 
-  const handleUpload = async (files: FileList | null) => {
+  const handleUpload = async (files: FileList | File[] | null) => {
     const selectedFiles = Array.from(files || []);
     if (selectedFiles.length === 0) return;
     if (selectedFiles.length > 1) {
@@ -110,13 +114,20 @@ export function ImagePolishPanel({
         }
       }
       onUpdateInputImage(image);
-      onUpdateConfig(createImagePolishConfigPatch(image.assetId, imagePolishMode, imagePolishControls, imagePolishOptions));
+      onUpdateConfig(createImagePolishConfigPatch(image.assetId, imagePolishMode, imagePolishControls, imagePolishOptions, imagePolishAspectRatio));
       setUploadError(null);
       setMessage(null);
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : '图片读取失败，请重试。');
     }
   };
+
+  useClipboardImagePaste({
+    enabled: !isBusy,
+    onPasteImage: file => {
+      void handleUpload([file]);
+    },
+  });
 
   const handleGenerate = async () => {
     if (isBusy) {
@@ -136,9 +147,10 @@ export function ImagePolishPanel({
       const nextMode = resolveImagePolishMode(state.config.imagePolishMode, state.config.enhanceMaterials === true);
       const nextControls = resolveImagePolishControls(state.config.imagePolishControls, nextMode);
       const nextOptions = resolveImagePolishOptions(state.config);
+      const nextAspectRatio = normalizeImagePolishAspectRatio(state.config.aspectRatio);
       const config: GenerationConfig = {
         ...state.config,
-        ...createImagePolishConfigPatch(imageWithAsset.assetId, nextMode, nextControls, nextOptions),
+        ...createImagePolishConfigPatch(imageWithAsset.assetId, nextMode, nextControls, nextOptions, nextAspectRatio),
       };
       onUpdateInputImage(imageWithAsset);
       onUpdateConfig(config);
@@ -156,6 +168,7 @@ export function ImagePolishPanel({
           imagePolishMode: nextMode,
           imagePolishControls: nextControls,
           imagePolishOptions: nextOptions,
+          aspectRatio: nextAspectRatio,
           promptMode: isImagePolishMaterializationMode(nextMode) ? 'materialization' : nextMode === 'standard' ? 'standard_polish' : 'conservative_polish',
         });
       }
@@ -247,7 +260,7 @@ export function ImagePolishPanel({
             <div className="mb-2 flex items-center justify-between">
               <div>
                 <p className="text-sm font-black text-slate-900">上传原图</p>
-                <p className="mt-0.5 text-xs font-semibold text-slate-500">支持 PNG / JPG / JPEG / WEBP，仅支持一张原图</p>
+                <p className="mt-0.5 text-xs font-semibold text-slate-500">支持 PNG / JPG / WEBP，或直接 Ctrl+V 粘贴截图</p>
               </div>
               {sourceImage ? (
                 <button type="button" onClick={() => onUpdateInputImage(null)} className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-rose-600" aria-label="移除原图">
@@ -272,6 +285,29 @@ export function ImagePolishPanel({
             {uploadError ? <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{uploadError}</p> : null}
           </div>
 
+          <section className="rounded-2xl border border-slate-200 bg-white/55 p-3" data-testid="image-polish-aspect-ratio">
+            <label htmlFor="image-polish-aspect-ratio-select" className="block text-sm font-black text-slate-900">图片比例</label>
+            <select
+              id="image-polish-aspect-ratio-select"
+              value={imagePolishAspectRatio}
+              onChange={event => onUpdateConfig(createImagePolishConfigPatch(
+                sourceImage?.assetId,
+                imagePolishMode,
+                imagePolishControls,
+                imagePolishOptions,
+                normalizeImagePolishAspectRatio(event.currentTarget.value),
+              ))}
+              className="mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-100"
+            >
+              {IMAGE_POLISH_ASPECT_RATIO_OPTIONS.map(option => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+            <p className="mt-2 text-[11px] font-semibold leading-5 text-slate-500">
+              跟随原图会保持原始画幅；其他比例通过扩图与构图适配，不会拉伸原图。
+            </p>
+          </section>
+
           <section className="rounded-2xl border border-slate-200 bg-white/55 p-3">
             <div className="mb-3">
               <p className="text-sm font-black text-slate-900">处理模式</p>
@@ -289,6 +325,7 @@ export function ImagePolishPanel({
                       option.value,
                       DEFAULT_IMAGE_POLISH_CONTROLS[option.value],
                       imagePolishOptions,
+                      imagePolishAspectRatio,
                     ))}
                     className={`rounded-xl border p-3 text-left transition ${selected ? 'border-cyan-500 bg-cyan-50 ring-1 ring-cyan-200' : 'border-slate-200 bg-white hover:border-cyan-200'}`}
                   >
@@ -360,12 +397,18 @@ export function ImagePolishPanel({
             </div>
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white/55 p-3">
-            <div className="mb-3">
-              <p className="text-sm font-black text-slate-900">精细控制</p>
-              <p className="mt-1 text-xs font-semibold leading-5 text-slate-500">九项设置都会进入服务端最终提示词和结果记录。</p>
-            </div>
-            <div className="space-y-3">
+          <details
+            data-testid="image-polish-advanced-controls"
+            className="rounded-2xl border border-slate-200 bg-white/55"
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 select-none">
+              <div>
+                <p className="text-sm font-black text-slate-900">精细控制（高级可选）</p>
+                <p className="mt-0.5 text-[11px] font-semibold text-slate-500">9 项参数已随处理模式自动调优，通常无需逐项修改。</p>
+              </div>
+              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-black text-slate-600">展开微调</span>
+            </summary>
+            <div className="space-y-3 border-t border-slate-100 p-3">
               {IMAGE_POLISH_CONTROL_OPTIONS.map(option => {
                 const levels = option.key === 'structurePreservation' || (imagePolishMode === 'conservative' && option.key === 'colorPreservation')
                   ? IMAGE_POLISH_CONTROL_LEVEL_OPTIONS.filter(level => level.value !== 'off')
@@ -390,6 +433,7 @@ export function ImagePolishPanel({
                           imagePolishMode,
                           { ...imagePolishControls, [option.key]: level.value },
                           imagePolishOptions,
+                          imagePolishAspectRatio,
                         ))}
                         className={`rounded-lg px-1 py-1.5 text-[10px] font-black transition ${imagePolishControls[option.key] === level.value ? 'bg-white text-cyan-800 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
                       >
@@ -400,7 +444,7 @@ export function ImagePolishPanel({
                 </div>;
               })}
             </div>
-          </section>
+          </details>
 
           <section className="rounded-2xl border border-cyan-100 bg-cyan-50/70 p-3 text-xs font-semibold leading-5 text-cyan-950" data-testid="image-polish-task-summary">
             <p className="text-sm font-black text-cyan-950">任务摘要</p>
@@ -568,9 +612,11 @@ function createImagePolishConfigPatch(
   imagePolishMode: ImagePolishMode,
   imagePolishControls: ImagePolishControls,
   imagePolishOptions?: Partial<ImagePolishOptions>,
+  aspectRatio: GenerationConfig['aspectRatio'] = 'source',
 ): Partial<GenerationConfig> {
   const isWhiteModelMaterialization = isImagePolishMaterializationMode(imagePolishMode);
   const resolvedOptions = resolveImagePolishOptions(imagePolishOptions);
+  const resolvedAspectRatio = normalizeImagePolishAspectRatio(aspectRatio);
   return {
     prompt: '',
     negativePrompt: '',
@@ -599,8 +645,8 @@ function createImagePolishConfigPatch(
     preserveColor: imagePolishControls.colorPreservation !== 'off',
     preserveMaterialAppearance: !isWhiteModelMaterialization,
     preserveGeometry: true,
-    keepOriginalAspectRatio: true,
-    aspectRatio: 'source',
+    keepOriginalAspectRatio: resolvedAspectRatio === 'source',
+    aspectRatio: resolvedAspectRatio,
     customPrompt: '',
     materialReferenceAssetIds: [],
     materialTextureAssetIds: [],
@@ -625,9 +671,14 @@ function readPreserveStrictnessLabel(value: ImagePolishPreserveStrictness): stri
   return '严格';
 }
 
-function buildImagePolishTaskSummary(mode: ImagePolishMode, options: ImagePolishOptions): Array<{ label: string; value: string }> {
+function buildImagePolishTaskSummary(
+  mode: ImagePolishMode,
+  options: ImagePolishOptions,
+  aspectRatio: GenerationConfig['aspectRatio'],
+): Array<{ label: string; value: string }> {
   return [
     { label: '模式', value: readImagePolishModeLabel(mode) },
+    { label: '图片比例', value: aspectRatio === 'source' ? '跟随原图' : aspectRatio || '跟随原图' },
     { label: '人物', value: readImagePolishElementSummary(options.addPeople, options.peopleLevel) },
     { label: '绿植', value: readImagePolishElementSummary(options.addPlants, options.plantLevel) },
     { label: '原图保持强度', value: readPreserveStrictnessLabel(options.preserveStrictness) },

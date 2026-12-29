@@ -63,10 +63,19 @@ describe('ImagePolishPanel', () => {
     expect(html).toContain('原图保护');
     expect(html).toContain('原图保持强度');
     expect(html).toContain('任务摘要');
+    expect(html).toContain('图片比例');
+    expect(html).toContain('跟随原图');
+    expect(html).toContain('value="source" selected=""');
+    for (const ratio of ['1:1', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16', '21:9']) {
+      expect(html).toContain(`value="${ratio}"`);
+    }
     expect(html).toContain('人物：不增加');
     expect(html).toContain('绿植：不增加');
     expect(html).toContain('原图保持强度：严格');
     expect(html).toContain('增强内容：材质、光影、真实感');
+    expect(html).toContain('data-testid="image-polish-advanced-controls"');
+    expect(html).toContain('精细控制（高级可选）');
+    expect(html).toContain('Ctrl+V');
   });
 
   it('keeps optional controls visible after uploading an image and keeps the left panel scrollable', () => {
@@ -126,6 +135,9 @@ describe('ImagePolishPanel', () => {
     await clickButtonByTextInSection('image-polish-protection', '标准');
     expect(container?.textContent).toContain('原图保持强度：标准');
 
+    await selectAspectRatio('21:9');
+    expect(container?.textContent).toContain('图片比例：21:9');
+
     await clickButtonByText('立即提升');
 
     expect(onGenerate).toHaveBeenCalledTimes(1);
@@ -136,6 +148,7 @@ describe('ImagePolishPanel', () => {
     expect(submittedConfig?.addPlants).toBe(false);
     expect(submittedConfig?.plantLevel).toBe('none');
     expect(submittedConfig?.preserveStrictness).toBe('standard');
+    expect(submittedConfig?.aspectRatio).toBe('21:9');
   });
 });
 
@@ -158,6 +171,15 @@ async function renderInteractiveHarness(onGenerate: (stateOverride?: GenerationR
 
   await act(async () => {
     root?.render(<Harness />);
+  });
+}
+
+async function selectAspectRatio(value: string) {
+  const select = container?.querySelector('#image-polish-aspect-ratio-select') as HTMLSelectElement | null;
+  expect(select).toBeTruthy();
+  await act(async () => {
+    if (select) select.value = value;
+    select?.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 

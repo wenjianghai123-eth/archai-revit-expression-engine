@@ -104,7 +104,9 @@ function UploadField({ target, image, title, optional = false, uploadErrors, onU
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{title}</label>
-        {optional && <span className="text-[10px] font-bold text-slate-300">可选</span>}
+        {optional
+          ? <span className="text-[10px] font-bold text-slate-300">可选</span>
+          : <span className="text-[10px] font-semibold text-slate-400">支持 Ctrl+V 粘贴</span>}
       </div>
       <button
         type="button"
