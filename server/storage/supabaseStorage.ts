@@ -13,6 +13,7 @@ import {
   CreateModelAssetInput,
   UpdateModelAssetInput,
   CreateProjectInput,
+  CreateShareFeedbackInput,
   CreateShareLinkInput,
   CreditBalance,
   CreditTransaction,
@@ -27,6 +28,8 @@ import {
   PromptTemplateRecord,
   ModelAsset,
   Project,
+  ShareFeedback,
+  ShareFeedbackDecision,
   ShareLink,
   StorageAdapter,
   UpdateGenerationJobInput,
@@ -281,6 +284,7 @@ type SupabaseErrorLike = {
 export class SupabaseStorageError extends Error {
   readonly code:
     | 'FLOOR_PLAN_SCHEMA_NOT_READY'
+    | 'SHARE_FEEDBACK_SCHEMA_NOT_READY'
     | 'SUPABASE_SCHEMA_MISMATCH'
     | 'SUPABASE_DATABASE_ERROR'
     | 'CREDIT_RPC_MISSING'
@@ -1153,6 +1157,44 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     return data ? mapShareLinkRow(data as ShareLinkRow) : null;
   }
 
+  async listShareFeedback(projectId: string): Promise<ShareFeedback[]> {
+    const { data, error } = await this.client
+      .from('share_feedback')
+      .select('*')
+      .eq('project_id', projectId)
+      .order('created_at', { ascending: false });
+
+    if (error && isSupabaseSchemaMismatch(error)) {
+      return [];
+    }
+    assertNoSupabaseError(error, 'listing share feedback');
+    return ((data ?? []) as ShareFeedbackRow[]).map(mapShareFeedbackRow);
+  }
+
+  async createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback> {
+    const row: ShareFeedbackRow = {
+      id: `share_feedback_${randomUUID()}`,
+      project_id: input.projectId,
+      share_link_id: input.shareLinkId,
+      generation_id: input.generationId,
+      result_id: input.resultId ?? null,
+      reviewer_name: input.reviewerName,
+      decision: input.decision,
+      comment: input.comment,
+      created_at: new Date().toISOString(),
+    };
+    const { data, error } = await this.client.from('share_feedback').insert(row).select('*').single();
+    if (error && isSupabaseSchemaMismatch(error)) {
+      throw new SupabaseStorageError(
+        'SHARE_FEEDBACK_SCHEMA_NOT_READY',
+        '客户评审反馈数据表尚未初始化，请管理员执行最新 Supabase 迁移 SQL（20260725000000_align_credits_and_share_feedback.sql）。',
+        error.code,
+      );
+    }
+    assertNoSupabaseError(error, 'creating share feedback');
+    return mapShareFeedbackRow(data as ShareFeedbackRow);
+  }
+
   async getCreditBalance(userId: string): Promise<CreditBalance> {
     const existing = await this.client.from('credit_balances').select('*').eq('user_id', userId).maybeSingle();
     assertNoSupabaseError(existing.error, 'reading credit balance');
@@ -1598,6 +1640,32 @@ function mapShareLinkRow(row: ShareLinkRow): ShareLink {
     expiresAt: row.expires_at,
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
+  };
+}
+
+interface ShareFeedbackRow {
+  id: string;
+  project_id: string;
+  share_link_id: string;
+  generation_id: string;
+  result_id: string | null;
+  reviewer_name: string;
+  decision: ShareFeedbackDecision;
+  comment: string;
+  created_at: string;
+}
+
+function mapShareFeedbackRow(row: ShareFeedbackRow): ShareFeedback {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    shareLinkId: row.share_link_id,
+    generationId: row.generation_id,
+    resultId: row.result_id,
+    reviewerName: row.reviewer_name,
+    decision: row.decision,
+    comment: row.comment,
+    createdAt: row.created_at,
   };
 }
 

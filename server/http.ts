@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
 import { getCurrentUser } from './auth';
 
@@ -29,6 +30,24 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
   res.status(403).json(apiError('Admin permission is required.', 'ADMIN_FORBIDDEN'));
 }
 
+export function attachRequestContext(req: Request, res: Response, next: NextFunction): void {
+  const incoming = req.headers['x-request-id'];
+  const existing = typeof incoming === 'string' && incoming.trim().length > 0
+    ? sanitizeLogText(incoming.trim()).slice(0, 128)
+    : `req_${randomUUID()}`;
+  req.headers['x-request-id'] = existing;
+  res.setHeader('X-Request-Id', existing);
+  next();
+}
+
+export function applySecurityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+}
+
 export function configureCors(req: Request, res: Response, next: NextFunction): void {
   const origin = req.headers.origin;
   const allowedOrigins = readAllowedCorsOrigins();
@@ -43,6 +62,7 @@ export function configureCors(req: Request, res: Response, next: NextFunction): 
 
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Request-Id');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
   res.setHeader('Access-Control-Max-Age', '86400');
 
   if (req.method === 'OPTIONS') {
@@ -148,8 +168,9 @@ export function sanitizeErrorForLog(error: unknown): { name: string; message: st
 export function sanitizeLogText(value: string): string {
   return value
     .replace(/[\r\n\t]/g, ' ')
-    .replace(/(password|passwd|pwd)(["'\s:=]+)([^"',\s}]+)/giu, '$1$2[REDACTED]')
-    .replace(/[^\x20-\x7E]/g, '?')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/giu, 'Bearer [REDACTED]')
+    .replace(/(password|passwd|pwd|token|authorization|api[_-]?key|secret)(["'\s:=]+)([^"',\s}]+)/giu, '$1$2[REDACTED]')
     .slice(0, 500);
 }
 
@@ -160,6 +181,9 @@ function resolveErrorResponseMessage(error: unknown, errorCode: string): string 
   if (errorCode === 'FLOOR_PLAN_SCHEMA_NOT_READY') {
     return '平面图区域数据库尚未初始化，请管理员执行 Supabase migration 后重试。';
   }
+  if (errorCode === 'SHARE_FEEDBACK_SCHEMA_NOT_READY') {
+    return '客户评审反馈数据表尚未初始化，请管理员执行最新 Supabase 迁移 SQL 后重试。';
+  }
 
   if (process.env.NODE_ENV !== 'production' && error instanceof Error && error.message.trim().length > 0) {
     return sanitizeLogText(error.message);
@@ -169,7 +193,11 @@ function resolveErrorResponseMessage(error: unknown, errorCode: string): string 
 }
 
 function resolveErrorHttpStatus(errorCode: string): number {
-  return errorCode === 'FLOOR_PLAN_SCHEMA_NOT_READY' || errorCode === 'INTERNAL_SERVICE_ERROR' ? 503 : 500;
+  return (
+    errorCode === 'FLOOR_PLAN_SCHEMA_NOT_READY'
+    || errorCode === 'SHARE_FEEDBACK_SCHEMA_NOT_READY'
+    || errorCode === 'INTERNAL_SERVICE_ERROR'
+  ) ? 503 : 500;
 }
 
 function readPublicErrorDetails(error: unknown): Partial<Omit<ApiError, 'message' | 'code'>> {

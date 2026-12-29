@@ -248,6 +248,19 @@ export interface ModelAssetRecord {
     optimizationError?: string;
     faceCount?: number;
     optimizedFaceCount?: number;
+    vertexCount?: number;
+    optimizedVertexCount?: number;
+    meshCount?: number;
+    optimizedMeshCount?: number;
+    materialCount?: number;
+    textureCount?: number;
+    resizedTextureCount?: number;
+    dracoCompressed?: boolean;
+    imageFormat?: string;
+    compressionRatio?: number;
+    optimizationDurationMs?: number;
+    optimizedFilename?: string;
+    convertedFilename?: string;
     createdAt?: string;
     completedAt?: string;
   };
@@ -370,6 +383,18 @@ export interface ShareLink {
   revokedAt?: string | null;
 }
 
+export type ShareFeedbackDecision = 'approved' | 'needs_revision' | 'favorite';
+
+export interface ShareFeedback {
+  id: string;
+  generationId: string;
+  resultId: string | null;
+  reviewerName: string;
+  decision: ShareFeedbackDecision;
+  comment: string;
+  createdAt: string;
+}
+
 export interface PublicSharePayload {
   link: {
     permission: ShareLink['permission'];
@@ -381,6 +406,7 @@ export interface PublicSharePayload {
     description: string;
   };
   generations: PublicShareGeneration[];
+  feedback?: ShareFeedback[];
 }
 
 export interface PublicShareGeneration {
@@ -1001,6 +1027,34 @@ export async function revokeShareLink(projectId: string, shareLinkId: string): P
 export async function getPublicShare(token: string): Promise<PublicSharePayload> {
   const response = await request<{ share: PublicSharePayload }>(`/api/share/${encodeURIComponent(token)}`);
   return response.share;
+}
+
+export async function submitPublicShareFeedback(
+  token: string,
+  input: {
+    generationId: string;
+    resultId?: string | null;
+    reviewerName: string;
+    decision: ShareFeedbackDecision;
+    comment: string;
+  },
+): Promise<ShareFeedback> {
+  const response = await request<{ feedback: ShareFeedback }>(
+    `/api/share/${encodeURIComponent(token)}/feedback`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    null,
+  );
+  return response.feedback;
+}
+
+export async function listProjectShareFeedback(projectId: string): Promise<ShareFeedback[]> {
+  const response = await request<{ feedback: ShareFeedback[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/share-feedback`,
+  );
+  return response.feedback;
 }
 
 async function request<T>(path: string, init: RequestInit = {}, authTokenOverride?: string | null): Promise<T> {

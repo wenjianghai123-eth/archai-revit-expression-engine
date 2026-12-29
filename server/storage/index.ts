@@ -12,6 +12,7 @@ import {
   CreatePromptTemplateInput,
   CreateModelAssetInput,
   CreateProjectInput,
+  CreateShareFeedbackInput,
   CreateShareLinkInput,
   CreditBalance,
   CreditTransaction,
@@ -30,6 +31,8 @@ import {
   ModelAsset,
   ModelOptimizationMetadata,
   Project,
+  ShareFeedback,
+  ShareFeedbackDecision,
   ShareLink,
   StorageAdapter,
   UpdateGenerationJobInput,
@@ -53,6 +56,7 @@ export type {
   CreatePromptTemplateInput,
   CreateModelAssetInput,
   CreateProjectInput,
+  CreateShareFeedbackInput,
   CreateShareLinkInput,
   CreditBalance,
   CreditTransaction,
@@ -71,6 +75,8 @@ export type {
   ModelAsset,
   ModelOptimizationMetadata,
   Project,
+  ShareFeedback,
+  ShareFeedbackDecision,
   ShareLink,
   StorageAdapter,
   UpdateGenerationJobInput,
@@ -306,6 +312,14 @@ export function getShareLinkByToken(token: string): Promise<ShareLink | null> {
 
 export function revokeShareLink(projectId: string, userId: string, shareLinkId: string): Promise<ShareLink | null> {
   return storageAdapter.revokeShareLink(projectId, userId, shareLinkId);
+}
+
+export function listShareFeedback(projectId: string): Promise<ShareFeedback[]> {
+  return storageAdapter.listShareFeedback(projectId);
+}
+
+export function createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback> {
+  return storageAdapter.createShareFeedback(input);
 }
 
 export function getCreditBalance(userId: string): Promise<CreditBalance> {

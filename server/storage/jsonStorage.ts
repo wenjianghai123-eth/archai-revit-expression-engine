@@ -15,6 +15,7 @@ import {
   CreatePromptTemplateInput,
   CreateModelAssetInput,
   CreateProjectInput,
+  CreateShareFeedbackInput,
   CreateShareLinkInput,
   CreditBalance,
   CreditTransaction,
@@ -30,6 +31,7 @@ import {
   ModelAsset,
   UpdateModelAssetInput,
   Project,
+  ShareFeedback,
   ShareLink,
   StorageAdapter,
   UpdateGenerationJobInput,
@@ -52,6 +54,7 @@ const emptyDatabase: AppDatabase = {
   promptTemplates: [],
   modelAssets: [],
   shareLinks: [],
+  shareFeedback: [],
   creditBalances: [],
   creditTransactions: [],
   editSessions: [],
@@ -252,6 +255,14 @@ export class JsonStorageAdapter implements StorageAdapter {
 
   revokeShareLink(projectId: string, userId: string, shareLinkId: string): Promise<ShareLink | null> {
     return revokeShareLink(projectId, userId, shareLinkId);
+  }
+
+  listShareFeedback(projectId: string): Promise<ShareFeedback[]> {
+    return listShareFeedback(projectId);
+  }
+
+  createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback> {
+    return createShareFeedback(input);
   }
 
   getCreditBalance(userId: string): Promise<CreditBalance> {
@@ -1202,6 +1213,31 @@ async function revokeShareLink(projectId: string, userId: string, shareLinkId: s
   return shareLink;
 }
 
+async function listShareFeedback(projectId: string): Promise<ShareFeedback[]> {
+  const db = await readDatabase();
+  return db.shareFeedback
+    .filter(item => item.projectId === projectId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+async function createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback> {
+  const db = await readDatabase();
+  const feedback: ShareFeedback = {
+    id: `share_feedback_${randomUUID()}`,
+    projectId: input.projectId,
+    shareLinkId: input.shareLinkId,
+    generationId: input.generationId,
+    resultId: input.resultId ?? null,
+    reviewerName: input.reviewerName,
+    decision: input.decision,
+    comment: input.comment,
+    createdAt: new Date().toISOString(),
+  };
+  db.shareFeedback.unshift(feedback);
+  await writeDatabase(db);
+  return feedback;
+}
+
 async function getCreditBalance(userId: string): Promise<CreditBalance> {
   const db = await readDatabase();
   const balance = ensureCreditBalance(db, userId);
@@ -1424,6 +1460,7 @@ async function readDatabase(): Promise<AppDatabase> {
     promptTemplates: normalizePromptTemplates(Array.isArray(parsed.promptTemplates) ? parsed.promptTemplates : []),
     modelAssets: normalizeUserScopedItems(Array.isArray(parsed.modelAssets) ? parsed.modelAssets : []),
     shareLinks: Array.isArray(parsed.shareLinks) ? parsed.shareLinks : [],
+    shareFeedback: Array.isArray(parsed.shareFeedback) ? parsed.shareFeedback : [],
     creditBalances: Array.isArray(parsed.creditBalances) ? parsed.creditBalances : [],
     creditTransactions: Array.isArray(parsed.creditTransactions) ? parsed.creditTransactions : [],
     editSessions: Array.isArray(parsed.editSessions) ? parsed.editSessions : [],

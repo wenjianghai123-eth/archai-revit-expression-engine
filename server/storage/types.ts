@@ -494,11 +494,24 @@ export interface ModelOptimizationMetadata {
   missingImageCount?: number;
   originalFileSize: number;
   optimizedFileSize?: number;
+  optimizedFilename?: string;
+  convertedFilename?: string;
   optimizationStatus: 'pending' | 'processing' | 'succeeded' | 'failed' | 'skipped';
   optimizationStartedAt?: string;
   optimizationError?: string;
   faceCount?: number;
   optimizedFaceCount?: number;
+  vertexCount?: number;
+  optimizedVertexCount?: number;
+  meshCount?: number;
+  optimizedMeshCount?: number;
+  materialCount?: number;
+  textureCount?: number;
+  resizedTextureCount?: number;
+  dracoCompressed?: boolean;
+  imageFormat?: string;
+  compressionRatio?: number;
+  optimizationDurationMs?: number;
   createdAt?: string;
   completedAt?: string;
 }
@@ -511,6 +524,30 @@ export interface ShareLink {
   expiresAt: string;
   createdAt: string;
   revokedAt?: string | null;
+}
+
+export type ShareFeedbackDecision = 'approved' | 'needs_revision' | 'favorite';
+
+export interface ShareFeedback {
+  id: string;
+  projectId: string;
+  shareLinkId: string;
+  generationId: string;
+  resultId: string | null;
+  reviewerName: string;
+  decision: ShareFeedbackDecision;
+  comment: string;
+  createdAt: string;
+}
+
+export interface CreateShareFeedbackInput {
+  projectId: string;
+  shareLinkId: string;
+  generationId: string;
+  resultId?: string | null;
+  reviewerName: string;
+  decision: ShareFeedbackDecision;
+  comment: string;
 }
 
 export interface CreditBalance {
@@ -570,6 +607,7 @@ export interface AppDatabase {
   promptTemplates: PromptTemplateRecord[];
   modelAssets: ModelAsset[];
   shareLinks: ShareLink[];
+  shareFeedback: ShareFeedback[];
   creditBalances: CreditBalance[];
   creditTransactions: CreditTransaction[];
   editSessions: EditSession[];
@@ -854,6 +892,8 @@ export interface StorageAdapter {
   listProjectShareLinks(projectId: string, userId: string): Promise<ShareLink[]>;
   getShareLinkByToken(token: string): Promise<ShareLink | null>;
   revokeShareLink(projectId: string, userId: string, shareLinkId: string): Promise<ShareLink | null>;
+  listShareFeedback(projectId: string): Promise<ShareFeedback[]>;
+  createShareFeedback(input: CreateShareFeedbackInput): Promise<ShareFeedback>;
 
   getCreditBalance(userId: string): Promise<CreditBalance>;
   listCreditTransactions(userId: string): Promise<CreditTransaction[]>;

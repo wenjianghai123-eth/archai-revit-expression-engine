@@ -31,5 +31,17 @@ describe('recommended next steps', () => {
   it('reuses secondary editing and exposes delivery actions where requested', () => {
     expect(getResultRecommendations(GenerationStep.MaterialReplace)).toContainEqual(expect.objectContaining({ kind: 'secondary', action: 'continue-edit' }));
     expect(getResultRecommendations(GenerationStep.ImagePolish).map(item => item.label)).toEqual(['下载', '分享', 'PDF 汇报']);
+    expect(getResultRecommendations(GenerationStep.ModelSnapshotRender).map(item => item.label)).toEqual([
+      '方案变体',
+      '材质替换',
+      '元素植入',
+      '质感提升',
+      'PDF 汇报',
+    ]);
+    expect(getResultRecommendations(GenerationStep.PanoramaQuickRender).map(item => item.label)).toEqual([
+      '分享',
+      '下载',
+      'PDF 汇报',
+    ]);
   });
 });

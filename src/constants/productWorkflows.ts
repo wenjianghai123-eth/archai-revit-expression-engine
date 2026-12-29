@@ -106,6 +106,18 @@ export const resultRecommendations: Partial<Record<GenerationStep, ResultRecomme
     { id: 'share', label: '分享', kind: 'utility', action: 'share' },
     { id: 'pdf-report', label: 'PDF 汇报', kind: 'utility', action: 'pdf' },
   ],
+  [GenerationStep.ModelSnapshotRender]: [
+    { id: 'scheme-variant', label: '方案变体', kind: 'send', targetStep: GenerationStep.DesignVariants },
+    { id: 'material-replace', label: '材质替换', kind: 'send', targetStep: GenerationStep.MaterialReplace },
+    { id: 'object-insert', label: '元素植入', kind: 'send', targetStep: GenerationStep.ObjectInsert },
+    { id: 'image-polish', label: '质感提升', kind: 'send', targetStep: GenerationStep.ImagePolish },
+    { id: 'pdf-report', label: 'PDF 汇报', kind: 'utility', action: 'pdf' },
+  ],
+  [GenerationStep.PanoramaQuickRender]: [
+    { id: 'share', label: '分享', kind: 'utility', action: 'share' },
+    { id: 'download', label: '下载', kind: 'utility', action: 'download' },
+    { id: 'pdf-report', label: 'PDF 汇报', kind: 'utility', action: 'pdf' },
+  ],
 };
 
 export function getResultRecommendations(step: GenerationStep): ResultRecommendation[] {
