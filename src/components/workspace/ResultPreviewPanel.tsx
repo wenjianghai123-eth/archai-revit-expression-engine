@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Download, ExternalLink } from 'lucide-react';
-import { GenerationStep, StepState } from '../../types';
+import { GenerationStep, ResultSendTargetStep, StepState } from '../../types';
 import { buildResultImageFilename, downloadAsset, downloadFallbackMessage } from '../../utils/downloadAsset';
 import { formatResultDimensions, getOriginalResultAssetId, getOriginalResultImageUrl } from '../../utils/resultImage';
 import { ViewModeOption } from './workspaceTypes';
 import { GenerationImageViewer, type ViewMode } from '../common/GenerationImageViewer';
+import { CanvasQuickRefineDock } from '../common/CanvasQuickRefineDock';
 
 interface ResultPreviewPanelProps {
   state: StepState;
@@ -16,6 +17,9 @@ interface ResultPreviewPanelProps {
   resultAssetId?: string | null;
   viewModeOptions?: ViewModeOption[];
   onSetViewMode?: (viewMode: StepState['viewMode']) => void;
+  onSendResultToStep?: (resultId: string, targetStep: ResultSendTargetStep) => void;
+  onStartContinuousEditResult?: () => void;
+  isStartingContinuousEdit?: boolean;
   showToolbar?: boolean;
   className?: string;
 }
@@ -30,6 +34,9 @@ export function ResultPreviewPanel({
   resultAssetId,
   viewModeOptions = [],
   onSetViewMode,
+  onSendResultToStep,
+  onStartContinuousEditResult,
+  isStartingContinuousEdit = false,
   showToolbar = false,
   className = '',
 }: ResultPreviewPanelProps) {
@@ -78,7 +85,7 @@ export function ResultPreviewPanel({
         </div>
       ) : null}
 
-      <div className={showToolbar ? 'flex min-h-0 flex-1 items-start justify-center p-4' : 'flex h-full items-start justify-center'}>
+      <div className={showToolbar ? 'flex min-h-0 flex-1 flex-col items-center justify-start p-4' : 'flex h-full flex-col items-center justify-start'}>
         <div className={`relative ${frameAspectClass} w-full ${showToolbar ? 'workspace-result-frame max-w-[1200px] overflow-hidden border bg-white shadow-2xl' : 'overflow-hidden rounded-2xl'}`}>
           {originalPreviewImage && !state.isGenerating ? (
             <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-1">
@@ -116,6 +123,16 @@ export function ResultPreviewPanel({
             aspectRatio={aspectRatio}
           />
         </div>
+        {showToolbar && originalPreviewImage && !state.isGenerating ? (
+          <CanvasQuickRefineDock
+            currentStep={step}
+            resultId={activeResult?.id || null}
+            disabled={state.isGenerating}
+            isStartingContinuousEdit={isStartingContinuousEdit}
+            onStartContinuousEdit={onStartContinuousEditResult}
+            onSendResultToStep={onSendResultToStep}
+          />
+        ) : null}
       </div>
     </main>
   );

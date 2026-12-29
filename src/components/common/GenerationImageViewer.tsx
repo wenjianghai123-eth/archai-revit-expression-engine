@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ImageIcon, RefreshCw } from 'lucide-react';
+import { Eye, ImageIcon, RefreshCw } from 'lucide-react';
 import { getImageAsset } from '../../lib/api';
 import {
   buildImageAssetUrl,
@@ -43,6 +43,13 @@ const viewModeOptions: Array<{ value: ViewMode; label: string }> = [
   { value: 'overlay', label: '叠加对比' },
 ];
 
+export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const element = target as { tagName?: string; isContentEditable?: boolean };
+  const tag = (element.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(element.isContentEditable);
+}
+
 export function GenerationImageViewer({
   images,
   sourceImageUrl,
@@ -79,10 +86,13 @@ export function GenerationImageViewer({
   const [resolvedSourceUrl, setResolvedSourceUrl] = useState(normalized.sourceImageUrl);
   const [resolvedResultUrl, setResolvedResultUrl] = useState(normalized.resultImageUrl);
   const [internalViewMode, setInternalViewMode] = useState<ViewMode>(defaultViewMode);
+  const [isHoldingCompareSource, setIsHoldingCompareSource] = useState(false);
   const activeViewMode = viewMode ?? internalViewMode;
   const effectiveAspectRatio = aspectRatio || normalized.aspectRatio || '16:9';
   const displaySourceUrl = resolveAssetUrl(resolvedSourceUrl);
   const displayResultUrl = resolveAssetUrl(resolvedResultUrl);
+  const canHoldCompare = Boolean(displaySourceUrl && displayResultUrl && !isGenerating && activeViewMode === 'result');
+  const effectiveViewMode: ViewMode = isHoldingCompareSource && canHoldCompare ? 'source' : activeViewMode;
 
   useEffect(() => {
     setResolvedSourceUrl(normalized.sourceImageUrl);
@@ -93,6 +103,36 @@ export function GenerationImageViewer({
     void resolveMissingAssetUrl(normalized.sourceImageAssetId, normalized.sourceImageUrl, setResolvedSourceUrl);
     void resolveMissingAssetUrl(normalized.resultImageAssetId, normalized.resultImageUrl, setResolvedResultUrl);
   }, [normalized.resultImageAssetId, normalized.resultImageUrl, normalized.sourceImageAssetId, normalized.sourceImageUrl]);
+
+  useEffect(() => {
+    if (!canHoldCompare) {
+      setIsHoldingCompareSource(false);
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat) return;
+      if (isEditableKeyboardTarget(event.target)) return;
+      event.preventDefault();
+      setIsHoldingCompareSource(true);
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      setIsHoldingCompareSource(false);
+    };
+
+    const handleBlur = () => setIsHoldingCompareSource(false);
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [canHoldCompare]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -142,9 +182,9 @@ export function GenerationImageViewer({
         </div>
       ) : null}
 
-      <div className={`${readAspectRatioClass(effectiveAspectRatio)} w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm ${frameClassName}`}>
+      <div className={`relative ${readAspectRatioClass(effectiveAspectRatio)} w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm ${frameClassName}`}>
         {renderViewer({
-          viewMode: activeViewMode,
+          viewMode: effectiveViewMode,
           sourceImageUrl: displaySourceUrl,
           resultImageUrl: displayResultUrl,
           rawSourceImageUrl: resolvedSourceUrl,
@@ -156,6 +196,32 @@ export function GenerationImageViewer({
           compareMissingMessage,
           imageScale,
         })}
+
+        {isHoldingCompareSource && canHoldCompare ? (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-full bg-slate-950/85 px-3 py-1 text-[11px] font-bold text-white shadow-lg backdrop-blur">
+            <Eye className="h-3.5 w-3.5 text-teal-300" />
+            <span>原图对比中 · 松开恢复效果图</span>
+          </div>
+        ) : null}
+
+        {canHoldCompare ? (
+          <button
+            type="button"
+            onPointerDown={() => setIsHoldingCompareSource(true)}
+            onPointerUp={() => setIsHoldingCompareSource(false)}
+            onPointerLeave={() => setIsHoldingCompareSource(false)}
+            onPointerCancel={() => setIsHoldingCompareSource(false)}
+            title="按住空格键（Space）或按住此按钮即可瞬间对比原图"
+            className={`absolute bottom-3 left-3 z-20 inline-flex select-none items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-sm backdrop-blur transition ${
+              isHoldingCompareSource
+                ? 'border-teal-400 bg-slate-950/90 text-teal-200'
+                : 'border-slate-200/80 bg-white/90 text-slate-700 hover:bg-white'
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5 text-teal-600" />
+            <span>{isHoldingCompareSource ? '松开恢复效果图' : '按住 Space 对比原图'}</span>
+          </button>
+        ) : null}
       </div>
     </div>
   );

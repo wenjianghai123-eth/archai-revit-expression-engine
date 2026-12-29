@@ -841,8 +841,8 @@ export function MainWorkspace({
     });
   };
 
-  const handleStartContinuousEditClick = async () => {
-    const image = state.inputImage;
+  const handleStartContinuousEditClick = async (overrideImage?: UploadedImage) => {
+    const image = overrideImage ?? state.inputImage;
     setContinuousEditError(null);
     if (!image) {
       setContinuousEditError('请先选择并上传输入图片。');
@@ -1244,6 +1244,27 @@ export function MainWorkspace({
           resultAssetId={getOriginalResultAssetId(selectedResult)}
           viewModeOptions={viewModeOptions}
           onSetViewMode={onSetViewMode}
+          onSendResultToStep={onSendResultToStep}
+          isStartingContinuousEdit={isCreatingContinuousEdit}
+          onStartContinuousEditResult={
+            onStartContinuousEdit && previewImage && getOriginalResultAssetId(selectedResult)
+              ? () => {
+                  const assetId = getOriginalResultAssetId(selectedResult);
+                  if (!assetId) return;
+                  void handleStartContinuousEditClick({
+                    id: assetId,
+                    assetId,
+                    name: `${resultPanelTitle}-结果.png`,
+                    type: 'image/png',
+                    size: 0,
+                    dataUrl: previewImage,
+                    url: previewImage.startsWith('data:') ? undefined : previewImage,
+                    uploadStatus: 'uploaded',
+                    uploadProgress: 100,
+                  });
+                }
+              : undefined
+          }
           showToolbar
         />
       )}

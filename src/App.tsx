@@ -8,6 +8,7 @@ import { Sidebar, Stepper } from './components/Navigation';
 import { HistoryView } from './components/HistoryView';
 import { SettingsModal } from './components/SettingsModal';
 import { ContinuousEditLauncherModal } from './components/ContinuousEditLauncherModal';
+import { BackgroundTaskDock } from './components/common/BackgroundTaskDock';
 import { LoginPage } from './components/LoginPage';
 import { CreativeHome } from './components/CreativeHome';
 import { ProjectList } from './components/ProjectList';
@@ -70,8 +71,11 @@ export default function App() {
     error: currentUserError,
     isSigningIn,
     authMessage,
+    authConfig,
     isAuthConfigured,
     signInWithEmail,
+    startWeChatLogin,
+    signInWithWeChatMock,
     signOut,
   } = useCurrentUser();
   const {
@@ -914,7 +918,11 @@ export default function App() {
     );
   }
 
-  if (currentPath === '/') {
+  const hasWeChatCallbackParams = typeof window !== 'undefined'
+    && new URLSearchParams(currentSearch).has('code')
+    && new URLSearchParams(currentSearch).has('state');
+
+  if (currentPath === '/' && !hasWeChatCallbackParams) {
     return (
       <Suspense fallback={<PageLoading />}>
         <LandingPage
@@ -929,7 +937,7 @@ export default function App() {
   if (isUserLoading && !currentUser) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 text-sm font-bold text-slate-500">
-        正在读取当前用户...
+        {authMessage || '正在读取当前用户...'}
       </div>
     );
   }
@@ -940,8 +948,11 @@ export default function App() {
         isSigningIn={isSigningIn}
         error={currentUserError}
         message={authMessage}
+        authConfig={authConfig}
         isAuthConfigured={isAuthConfigured}
         onSignIn={signInWithEmail}
+        onWeChatSignIn={startWeChatLogin}
+        onWeChatMockSignIn={signInWithWeChatMock}
       />
     );
   }
@@ -1164,6 +1175,16 @@ export default function App() {
         currentCanvasLabel={currentCanvasLabel}
         onStartSession={handleStartContinuousEdit}
         onClose={() => setIsContinuousEditLauncherOpen(false)}
+      />
+      <BackgroundTaskDock
+        stepStates={stepStates}
+        activeTab={activeTab}
+        currentStep={currentStep}
+        onJumpToStep={step => {
+          setEditSessionDetail(null);
+          setCurrentStep(step);
+          setActiveTab('generate');
+        }}
       />
     </div>
   );
