@@ -90,6 +90,22 @@ describe('stable model preview identity', () => {
     expect(getStableModelLoadIdentity(preview).fileType).toBe('glb');
   });
 
+  it('prefers optimized preview urls over converted and original model urls', () => {
+    const asset = createAsset({
+      fileType: 'dae',
+      modelUrl: '/uploads/original.dae',
+      convertedUrl: '/uploads/models/converted-heavy.glb',
+      optimizedUrl: '/uploads/models/preview/model-1.glb',
+    });
+
+    expect(resolveModelPreviewUrl(asset)).toBe('/uploads/models/preview/model-1.glb');
+    expect(getStableModelLoadIdentity(asset)).toMatchObject({
+      fileType: 'glb',
+      modelUrl: '/uploads/models/preview/model-1.glb',
+      loaderKind: 'GLTFLoader',
+    });
+  });
+
   it('falls back to optimization metadata preview urls', () => {
     const asset = createAsset({
       fileType: 'dae',

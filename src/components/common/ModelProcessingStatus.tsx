@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 import type { AssetModel } from '../../types';
+import { formatModelCount, formatModelFileSize, formatOptimizationReduction } from '../modelAssetUtils';
 
 interface ModelProcessingStatusProps {
   model: AssetModel;
@@ -8,6 +9,14 @@ interface ModelProcessingStatusProps {
 
 export function ModelProcessingStatus({ model, compact = false }: ModelProcessingStatusProps) {
   const stages = readModelProcessingStages(model);
+  const originalSize = model.originalFileSize || model.metadata?.originalFileSize;
+  const optimizedSize = model.optimizedFileSize || model.metadata?.optimizedFileSize;
+  const reductionLabel = formatOptimizationReduction(originalSize, optimizedSize);
+  const faceCount = model.metadata?.faceCount;
+  const optimizedFaceCount = model.metadata?.optimizedFaceCount;
+  const meshCount = model.metadata?.meshCount;
+  const optimizedMeshCount = model.metadata?.optimizedMeshCount;
+
   return (
     <div className={`space-y-2 rounded-xl border border-slate-100 bg-white ${compact ? 'p-2' : 'p-3'}`}>
       {stages.map(stage => (
@@ -30,6 +39,29 @@ export function ModelProcessingStatus({ model, compact = false }: ModelProcessin
           {stage.error ? <p className="mt-1 break-words text-[10px] leading-4 text-rose-600">{stage.error}</p> : null}
         </div>
       ))}
+      {model.optimizationStatus === 'succeeded' && optimizedSize ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 text-[10px] text-slate-500">
+          {originalSize ? (
+            <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-bold text-emerald-700">
+              {formatModelFileSize(originalSize)} → {formatModelFileSize(optimizedSize)}
+              {reductionLabel ? `（${reductionLabel}）` : ''}
+            </span>
+          ) : null}
+          {typeof faceCount === 'number' && typeof optimizedFaceCount === 'number' ? (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
+              面数 {formatModelCount(faceCount)} → {formatModelCount(optimizedFaceCount)}
+            </span>
+          ) : null}
+          {typeof meshCount === 'number' && typeof optimizedMeshCount === 'number' && meshCount > optimizedMeshCount ? (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
+              网格 {formatModelCount(meshCount)} → {formatModelCount(optimizedMeshCount)}
+            </span>
+          ) : null}
+          {model.metadata?.dracoCompressed ? (
+            <span className="rounded bg-blue-50 px-1.5 py-0.5 font-bold text-blue-700">Draco</span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -12,12 +12,11 @@ export interface PreferredModelSource {
 }
 
 export function resolvePreferredModelSource(model: AssetModel): PreferredModelSource {
-  const convertedUrl = model.convertedUrl || model.metadata?.convertedUrl;
-  if (convertedUrl) {
+  if (model.allowOriginalModelLoad) {
     return {
-      kind: 'converted',
-      url: convertedUrl,
-      fileType: model.convertedFormat || model.metadata?.convertedFormat || 'glb',
+      kind: 'original',
+      url: model.originalUrl || model.modelUrl || '',
+      fileType: model.format || model.fileType,
     };
   }
 
@@ -29,6 +28,15 @@ export function resolvePreferredModelSource(model: AssetModel): PreferredModelSo
   const previewUrl = model.previewUrl || model.metadata?.previewUrl;
   if (previewUrl) {
     return { kind: 'preview', url: previewUrl, fileType: 'glb' };
+  }
+
+  const convertedUrl = model.convertedUrl || model.metadata?.convertedUrl;
+  if (convertedUrl) {
+    return {
+      kind: 'converted',
+      url: convertedUrl,
+      fileType: model.convertedFormat || model.metadata?.convertedFormat || 'glb',
+    };
   }
 
   return {
@@ -44,8 +52,8 @@ export function resolvePreferredModelUrl(model: AssetModel): string {
 
 export function readPreferredModelVersionLabel(model: AssetModel): string {
   const source = resolvePreferredModelSource(model);
-  if (source.kind === 'converted') return '使用转换后的 GLB';
   if (source.kind === 'optimized' || source.kind === 'preview') return '使用轻量化模型';
+  if (source.kind === 'converted') return '使用转换后的 GLB';
   return '使用原始模型';
 }
 
@@ -57,6 +65,20 @@ export function isLargeOriginalModel(model: AssetModel, thresholdBytes = 30 * 10
   return isUsingOriginalModel(model) && (model.originalFileSize || 0) >= thresholdBytes;
 }
 
+export function formatModelCount(count?: number): string {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return '待分析';
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
+  if (count >= 10_000) return `${(count / 10_000).toFixed(1)}万`;
+  return count.toLocaleString('zh-CN');
+}
+
+export function formatOptimizationReduction(originalSize?: number, optimizedSize?: number): string | null {
+  if (!originalSize || !optimizedSize || originalSize <= 0 || optimizedSize <= 0) return null;
+  const savedRatio = (originalSize - optimizedSize) / originalSize;
+  if (savedRatio <= 0.005) return '体积基本不变';
+  return `体积减少 ${(savedRatio * 100).toFixed(1)}%`;
+}
+
 export function mapModelAssetRecordToAssetModel(
   asset: ModelAssetRecord,
   options: { forceOriginal?: boolean; category?: string } = {},
@@ -65,16 +87,21 @@ export function mapModelAssetRecordToAssetModel(
   const convertedUrl = asset.convertedUrl || asset.metadata?.convertedUrl;
   const optimizedUrl = asset.optimizedUrl || asset.metadata?.optimizedUrl;
   const previewUrl = asset.previewUrl || asset.metadata?.previewUrl;
-  const preferredUrl = convertedUrl || optimizedUrl || previewUrl;
+  const preferredUrl = optimizedUrl || previewUrl || convertedUrl;
   const modelUrl = forceOriginal ? asset.url : preferredUrl || asset.url;
   const fileType = forceOriginal
     ? asset.fileType
-    : convertedUrl
-      ? asset.convertedFormat || asset.metadata?.convertedFormat || 'glb'
-      : optimizedUrl || previewUrl
-        ? 'glb'
+    : optimizedUrl || previewUrl
+      ? 'glb'
+      : convertedUrl
+        ? asset.convertedFormat || asset.metadata?.convertedFormat || 'glb'
         : asset.fileType;
   const optimizationStatus = asset.metadata?.optimizationStatus || 'skipped';
+  const hasOptimizedPreview = Boolean(!forceOriginal && (optimizedUrl || previewUrl));
+  const faces = asset.metadata?.optimizedFaceCount ?? asset.metadata?.faceCount;
+  const vertices = asset.metadata?.optimizedVertexCount ?? asset.metadata?.vertexCount;
+  const materials = asset.metadata?.materialCount;
+  const textures = asset.metadata?.textureCount;
 
   return {
     id: asset.id,
@@ -97,15 +124,23 @@ export function mapModelAssetRecordToAssetModel(
     optimizationError: asset.metadata?.optimizationError,
     originalFileSize: asset.metadata?.originalFileSize || asset.size,
     optimizedFileSize: asset.metadata?.optimizedFileSize,
-    usesOptimizedPreview: Boolean(!forceOriginal && preferredUrl),
+    usesOptimizedPreview: hasOptimizedPreview,
     allowOriginalModelLoad: forceOriginal,
     thumbnail: '',
     size: formatModelFileSize(asset.size),
     date: asset.createdAt.slice(0, 10),
     source: 'uploaded',
     provider: '本地后端',
-    status: isOptimizationInProgress(optimizationStatus) ? 'optimizing' : 'ready',
-    qualityStatus: asset.fileType === 'obj' || asset.fileType === 'stl' || asset.fileType === 'zip' ? 'unknown' : 'usable',
+    status: isOptimizationInProgress(optimizationStatus) ? 'optimizing' : optimizationStatus === 'failed' ? 'failed' : 'ready',
+    qualityStatus: hasOptimizedPreview || convertedUrl
+      ? 'usable'
+      : asset.fileType === 'obj' || asset.fileType === 'stl' || asset.fileType === 'zip'
+        ? 'unknown'
+        : 'usable',
+    vertices: formatModelCount(vertices),
+    triangles: formatModelCount(faces),
+    materials: typeof materials === 'number' ? String(materials) : '待分析',
+    textures: typeof textures === 'number' ? String(textures) : '待分析',
     category: options.category || '未分类',
     previewable: PREVIEWABLE_MODEL_TYPES.has(fileType),
   };
@@ -118,6 +153,8 @@ export function mapModelToOriginalSource(model: AssetModel): AssetModel {
     modelUrl: model.originalUrl || model.modelUrl,
     usesOptimizedPreview: false,
     convertedUrl: undefined,
+    optimizedUrl: undefined,
+    previewUrl: undefined,
     allowOriginalModelLoad: true,
   };
 }

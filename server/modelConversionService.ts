@@ -355,7 +355,51 @@ if not mesh_objects:
         raise RuntimeError('DAE 导入成功但没有可导出的 Mesh 对象')
     raise RuntimeError(file_type.upper() + ' 导入成功但没有可导出的 Mesh 对象')
 
-bpy.ops.export_scene.gltf(filepath=output_path, export_format='GLB', check_existing=False)
+for img in list(bpy.data.images):
+    try:
+        w, h = img.size[0], img.size[1]
+    except Exception:
+        w, h = 0, 0
+    if w <= 0 or h <= 0:
+        for mat in bpy.data.materials:
+            if not mat.use_nodes or not mat.node_tree:
+                continue
+            for node in list(mat.node_tree.nodes):
+                if node.type == 'TEX_IMAGE' and node.image == img:
+                    node.image = None
+        bpy.data.images.remove(img, do_unlink=True)
+
+for obj in mesh_objects:
+    if obj.data:
+        obj.data.validate(verbose=False)
+
+rna_props = bpy.ops.export_scene.gltf.get_rna_type().properties
+prop_names = {p.identifier for p in rna_props}
+export_kwargs = {
+    'filepath': output_path,
+    'export_format': 'GLB',
+    'check_existing': False,
+}
+if 'export_animations' in prop_names:
+    export_kwargs['export_animations'] = False
+if 'export_unused_images' in prop_names:
+    export_kwargs['export_unused_images'] = False
+if 'export_unused_textures' in prop_names:
+    export_kwargs['export_unused_textures'] = False
+if 'export_image_format' in prop_names:
+    image_enum = [item.identifier for item in rna_props['export_image_format'].enum_items]
+    if 'WEBP' in image_enum:
+        export_kwargs['export_image_format'] = 'WEBP'
+    elif 'JPEG' in image_enum:
+        export_kwargs['export_image_format'] = 'JPEG'
+if 'export_image_quality' in prop_names:
+    export_kwargs['export_image_quality'] = 85
+if 'export_draco_mesh_compression_enable' in prop_names:
+    export_kwargs['export_draco_mesh_compression_enable'] = True
+    if 'export_draco_mesh_compression_level' in prop_names:
+        export_kwargs['export_draco_mesh_compression_level'] = 6
+
+bpy.ops.export_scene.gltf(**export_kwargs)
 
 output_exists = os.path.exists(output_path)
 output_size = os.path.getsize(output_path) if output_exists else 0

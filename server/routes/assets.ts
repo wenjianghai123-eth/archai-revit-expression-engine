@@ -18,6 +18,7 @@ import {
 } from '../modelConversionService';
 import {
   buildInitialModelOptimizationMetadata,
+  getModelOptimizationConfig,
   shouldOptimizeModelAsset,
   startModelOptimization,
 } from '../modelOptimizationService';
@@ -410,6 +411,7 @@ export function createAssetsRouter(options: { maxImageMb: number; maxModelMb: nu
         const convertedAt = new Date().toISOString();
         const updated = await updateModelConversionState(convertingAsset, {
           convertedUrl: storedFile.url,
+          convertedFilename: storedFile.filename,
           convertedFormat: 'glb',
           conversionStatus: 'succeeded',
           conversionError: null,
@@ -417,6 +419,14 @@ export function createAssetsRouter(options: { maxImageMb: number; maxModelMb: nu
           conversionWarning: converted.conversionWarning || materializedInput.archive?.selectionWarning,
           missingImageCount: converted.missingImageCount,
         });
+
+        const optConfig = getModelOptimizationConfig();
+        const needsOptimization = optConfig.enabled
+          && !updated.optimizedUrl
+          && (shouldOptimizeModelAsset(updated) || converted.size >= optConfig.thresholdBytes);
+        if (needsOptimization) {
+          startModelOptimization(updated.id);
+        }
 
         res.json(apiOk({ asset: updated }));
       } catch (conversionError) {
@@ -476,7 +486,13 @@ export function createAssetsRouter(options: { maxImageMb: number; maxModelMb: nu
         return;
       }
 
-      await fileStorageProvider.deleteFile(asset.filename);
+      const filesToDelete = Array.from(new Set([
+        asset.filename,
+        asset.metadata?.optimizedFilename,
+        asset.metadata?.convertedFilename,
+        `models/preview/${asset.id}.glb`,
+      ].filter((value): value is string => Boolean(value))));
+      await Promise.all(filesToDelete.map(filename => fileStorageProvider.deleteFile(filename).catch(() => undefined)));
       res.json(apiOk({ asset }));
     } catch (error) {
       next(error);
@@ -549,6 +565,7 @@ function escapeHeaderFilename(value: string): string {
 async function updateModelConversionState(
   asset: ModelAsset,
   patch: Pick<Partial<ModelAsset>, 'convertedUrl' | 'convertedFormat' | 'conversionStatus' | 'conversionError' | 'convertedAt'> & {
+    convertedFilename?: string;
     conversionStartedAt?: string;
     conversionWarning?: string | null;
     missingImageCount?: number;
@@ -562,6 +579,7 @@ async function updateModelConversionState(
     })),
     originalUrl: asset.originalUrl || asset.metadata?.originalUrl || asset.url,
     convertedUrl: patch.convertedUrl ?? asset.convertedUrl ?? asset.metadata?.convertedUrl,
+    convertedFilename: patch.convertedFilename ?? asset.metadata?.convertedFilename,
     convertedFormat: patch.convertedFormat ?? asset.convertedFormat ?? asset.metadata?.convertedFormat,
     conversionStatus: patch.conversionStatus ?? getConversionStatus(asset),
     conversionError: patch.conversionError === undefined

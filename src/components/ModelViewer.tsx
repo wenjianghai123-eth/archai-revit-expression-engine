@@ -22,19 +22,21 @@ import {
   WebGLRenderer,
   WebGLRenderTarget,
 } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { AssetModel, ModelCameraPreset, ModelSnapshotCapture, ModelSnapshotCamera, ModelViewBookmark, PanoramaImageCapture } from '../types';
-import { resolvePreferredModelUrl } from './modelAssetUtils';
+import { resolveAssetUrl } from '../utils/assetUrl';
+import { resolvePreferredModelSource, resolvePreferredModelUrl } from './modelAssetUtils';
+import { createConfiguredGLTFLoader } from './modelLoaderUtils';
 
 export interface ModelViewerHandle {
   captureSnapshot: () => Promise<ModelSnapshotCapture>;
   capturePanorama: (options?: { width?: number; height?: number }) => Promise<PanoramaImageCapture>;
   applyCameraPreset: (preset: ModelCameraPreset) => boolean;
   applyCameraView: (view: Pick<ModelViewBookmark, 'camera' | 'viewMode'>) => boolean;
+  levelCameraHorizon: () => boolean;
 }
 
 export interface ModelViewerProps {
@@ -74,6 +76,7 @@ interface ViewerCommandApi {
   fitView: (preset?: ViewPreset) => void;
   enterInterior: () => boolean;
   applyCamera: (camera: ModelSnapshotCamera) => boolean;
+  levelHorizon: () => boolean;
 }
 
 export interface StableModelLoadIdentity {
@@ -115,32 +118,32 @@ export const MODEL_LOADER_REGISTRY: Record<SupportedModelFormat, ModelLoaderDefi
   glb: {
     kind: 'GLTFLoader',
     load: async url => {
-      const gltf = await new GLTFLoader().loadAsync(url);
+      const gltf = await createConfiguredGLTFLoader().loadAsync(resolveAssetUrl(url));
       return gltf.scene;
     },
   },
   gltf: {
     kind: 'GLTFLoader',
     load: async url => {
-      const gltf = await new GLTFLoader().loadAsync(url);
+      const gltf = await createConfiguredGLTFLoader().loadAsync(resolveAssetUrl(url));
       return gltf.scene;
     },
   },
   obj: {
     kind: 'OBJLoader',
-    load: url => new OBJLoader().loadAsync(url),
+    load: url => new OBJLoader().loadAsync(resolveAssetUrl(url)),
   },
   dae: {
     kind: 'ColladaLoader',
     load: async url => {
-      const collada = await new ColladaLoader().loadAsync(url);
+      const collada = await new ColladaLoader().loadAsync(resolveAssetUrl(url));
       return collada.scene;
     },
   },
   stl: {
     kind: 'STLLoader',
     load: async url => {
-      const geometry = await new STLLoader().loadAsync(url);
+      const geometry = await new STLLoader().loadAsync(resolveAssetUrl(url));
       return new Mesh(geometry as BufferGeometry, clayMaterial.clone());
     },
   },
@@ -154,13 +157,12 @@ export function getModelLoaderDefinition(fileType: AssetModel['fileType']): Mode
 }
 
 export function getStableModelLoadIdentity(asset: AssetModel): StableModelLoadIdentity {
-  const modelUrl = resolveModelPreviewUrl(asset);
-  const fileType = modelUrl !== asset.modelUrl && modelUrl ? 'glb' : asset.fileType;
-  const loader = getModelLoaderDefinition(fileType);
+  const source = resolvePreferredModelSource(asset);
+  const loader = getModelLoaderDefinition(source.fileType);
   return {
     assetId: asset.id,
-    fileType,
-    modelUrl,
+    fileType: source.fileType,
+    modelUrl: source.url,
     loaderKind: loader?.kind ?? null,
   };
 }
@@ -197,6 +199,7 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
   const [clippingHeight, setClippingHeight] = useState(0);
   const [xrayEnabled, setXrayEnabled] = useState(false);
   const [edgesEnabled, setEdgesEnabled] = useState(false);
+  const [compositionGridEnabled, setCompositionGridEnabled] = useState(false);
   const [modelInfo, setModelInfo] = useState<ModelBoundsInfo | null>(null);
   const [viewerMessage, setViewerMessage] = useState<string | null>(null);
   const loadIdentity = getStableModelLoadIdentity(asset);
@@ -253,6 +256,9 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
       }
       if (view.viewMode) setViewMode(view.viewMode);
       return commandRef.current?.applyCamera(view.camera) === true;
+    },
+    levelCameraHorizon() {
+      return commandRef.current?.levelHorizon() === true;
     },
   }), []);
 
@@ -313,6 +319,13 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
     }
   };
 
+  const handleLevelHorizon = () => {
+    const leveled = commandRef.current?.levelHorizon();
+    if (leveled) {
+      setViewerMessage('已拉直建筑竖向透视线（两点透视水平视角）。');
+    }
+  };
+
   if (!canPreview) {
     return <UnsupportedPreview asset={asset} errorMessage={previewError} minHeight={minHeight} />;
   }
@@ -330,6 +343,7 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
         clippingHeight={clippingHeight}
         xrayEnabled={xrayEnabled}
         edgesEnabled={edgesEnabled}
+        compositionGridEnabled={compositionGridEnabled}
         modelInfo={modelInfo}
         viewerMessage={viewerMessage}
         onFitView={() => commandRef.current?.fitView('fit')}
@@ -337,6 +351,7 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
         onFrontView={() => commandRef.current?.fitView('front')}
         onSideView={() => commandRef.current?.fitView('side')}
         onEnterInterior={handleEnterInterior}
+        onLevelHorizon={handleLevelHorizon}
         onViewModeChange={setViewMode}
         onPerformanceModeChange={setPerformanceMode}
         onWalkSpeedPresetChange={setWalkSpeedPreset}
@@ -346,7 +361,9 @@ export const ModelViewer = forwardRef<ModelViewerHandle, ModelViewerProps>(funct
         onClippingHeightChange={setClippingHeight}
         onXrayEnabledChange={setXrayEnabled}
         onEdgesEnabledChange={setEdgesEnabled}
+        onCompositionGridEnabledChange={setCompositionGridEnabled}
       />
+      {compositionGridEnabled ? <CompositionGridOverlay /> : null}
       <PreviewErrorBoundary
         resetKey={`${loadIdentity.fileType}:${loadIdentity.modelUrl}`}
         fallback={runtimeError => <LoadFailed asset={asset} runtimeError={runtimeError} minHeight={minHeight} />}
@@ -400,6 +417,7 @@ function PreviewToolbar({
   clippingHeight,
   xrayEnabled,
   edgesEnabled,
+  compositionGridEnabled,
   modelInfo,
   viewerMessage,
   onFitView,
@@ -407,6 +425,7 @@ function PreviewToolbar({
   onFrontView,
   onSideView,
   onEnterInterior,
+  onLevelHorizon,
   onViewModeChange,
   onPerformanceModeChange,
   onWalkSpeedPresetChange,
@@ -416,6 +435,7 @@ function PreviewToolbar({
   onClippingHeightChange,
   onXrayEnabledChange,
   onEdgesEnabledChange,
+  onCompositionGridEnabledChange,
 }: {
   viewMode: ViewMode;
   performanceMode: boolean;
@@ -427,6 +447,7 @@ function PreviewToolbar({
   clippingHeight: number;
   xrayEnabled: boolean;
   edgesEnabled: boolean;
+  compositionGridEnabled: boolean;
   modelInfo: ModelBoundsInfo | null;
   viewerMessage: string | null;
   onFitView: () => void;
@@ -434,6 +455,7 @@ function PreviewToolbar({
   onFrontView: () => void;
   onSideView: () => void;
   onEnterInterior: () => void;
+  onLevelHorizon: () => void;
   onViewModeChange: (mode: ViewMode) => void;
   onPerformanceModeChange: (enabled: boolean) => void;
   onWalkSpeedPresetChange: (preset: WalkSpeedPreset) => void;
@@ -443,6 +465,7 @@ function PreviewToolbar({
   onClippingHeightChange: (height: number) => void;
   onXrayEnabledChange: (enabled: boolean) => void;
   onEdgesEnabledChange: (enabled: boolean) => void;
+  onCompositionGridEnabledChange: (enabled: boolean) => void;
 }) {
   const disabled = !modelInfo;
   const minHeight = modelInfo?.minY ?? -1.5;
@@ -465,6 +488,8 @@ function PreviewToolbar({
         <ToolButton label="开屋顶" active={clippingEnabled} disabled={disabled} onClick={() => onClippingEnabledChange(!clippingEnabled)} />
         <ToolButton label="X 光显示" active={xrayEnabled} disabled={disabled} onClick={() => onXrayEnabledChange(!xrayEnabled)} />
         <ToolButton label="白模结构线" active={edgesEnabled} disabled={disabled} onClick={() => onEdgesEnabledChange(!edgesEnabled)} />
+        <ToolButton label="竖线校正" disabled={disabled} onClick={onLevelHorizon} />
+        <ToolButton label="三分构图线" active={compositionGridEnabled} disabled={disabled} onClick={() => onCompositionGridEnabledChange(!compositionGridEnabled)} />
       </div>
       <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs text-slate-600 shadow-sm backdrop-blur">
         <label className="flex items-center gap-2 font-bold text-slate-700">
@@ -682,6 +707,29 @@ function Scene({
           controlsRef.current.update();
         }
         camera.updateMatrixWorld(true);
+        invalidate();
+        return true;
+      },
+      levelHorizon: () => {
+        const direction = new Vector3();
+        camera.getWorldDirection(direction);
+        direction.y = 0;
+        if (direction.lengthSq() < 0.0001) {
+          direction.set(0, 0, -1);
+        }
+        direction.normalize();
+        const distance = controlsRef.current
+          ? Math.max(0.25, camera.position.distanceTo(controlsRef.current.target))
+          : 4;
+        const leveledTarget = camera.position.clone().addScaledVector(direction, distance);
+        camera.up.set(0, 1, 0);
+        camera.lookAt(leveledTarget);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld(true);
+        if (controlsRef.current) {
+          controlsRef.current.target.copy(leveledTarget);
+          controlsRef.current.update();
+        }
         invalidate();
         return true;
       },
@@ -999,7 +1047,7 @@ function LoadedModel({
 
 function normalizeModelObject(object: Object3D, fileType: AssetModel['fileType']): { object: Object3D; info: ModelBoundsInfo } {
   const root = new Group();
-  const model = object.clone(true);
+  const model = object;
   preparePreviewMaterials(model, fileType === 'stl');
   model.updateMatrixWorld(true);
 
@@ -1011,10 +1059,13 @@ function normalizeModelObject(object: Object3D, fileType: AssetModel['fileType']
 
   const rawMaxDimension = Math.max(rawSize.x, rawSize.y, rawSize.z);
   const scale = Number.isFinite(rawMaxDimension) && rawMaxDimension > 0 ? 3 / rawMaxDimension : 1;
-  model.position.set(-rawCenter.x, -rawCenter.y, -rawCenter.z);
+  model.position.set(-rawCenter.x * scale, -rawCenter.y * scale, -rawCenter.z * scale);
   model.scale.setScalar(scale);
   model.traverse(child => {
-    child.frustumCulled = false;
+    if (child instanceof Mesh && child.geometry) {
+      if (!child.geometry.boundingSphere) child.geometry.computeBoundingSphere();
+      if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+    }
   });
 
   root.add(model);
@@ -1025,16 +1076,27 @@ function normalizeModelObject(object: Object3D, fileType: AssetModel['fileType']
 }
 
 function preparePreviewMaterials(object: Object3D, forceClay: boolean): void {
+  const clonedMaterials = new Map<Material, Material>();
+  const sharedClay = clayMaterial.clone();
+  const getClonedMaterial = (material: Material | null): Material => {
+    if (!material) return sharedClay;
+    const existing = clonedMaterials.get(material);
+    if (existing) return existing;
+    const clone = clonePreviewMaterial(material);
+    clonedMaterials.set(material, clone);
+    return clone;
+  };
+
   object.traverse(child => {
     if (child instanceof Mesh) {
       if (forceClay || !child.material || (Array.isArray(child.material) && child.material.length === 0)) {
-        child.material = clayMaterial.clone();
+        child.material = sharedClay;
       } else if (Array.isArray(child.material)) {
-        child.material = child.material.map(material => clonePreviewMaterial(material));
+        child.material = child.material.map(material => getClonedMaterial(material));
       } else {
-        child.material = clonePreviewMaterial(child.material);
+        child.material = getClonedMaterial(child.material);
       }
-      setMaterialMetadata(child.material, child.material);
+      child.userData.previewMaterial = child.material;
       child.castShadow = false;
       child.receiveShadow = false;
     }
@@ -1046,15 +1108,6 @@ function clonePreviewMaterial(material: Material | null): Material {
   const clone = material.clone();
   clone.side = DoubleSide;
   return clone;
-}
-
-function setMaterialMetadata(materialOrMaterials: Material | Material[], original: Material | Material[]): void {
-  const materials = Array.isArray(materialOrMaterials) ? materialOrMaterials : [materialOrMaterials];
-  const originals = Array.isArray(original) ? original : [original];
-  materials.forEach((material, index) => {
-    material.side = DoubleSide;
-    material.userData.previewMaterial = originals[index] || material;
-  });
 }
 
 function calculateModelInfo(object: Object3D): ModelBoundsInfo {
@@ -1095,25 +1148,32 @@ function ensureModelEdges(object: Object3D): void {
   if (object.userData.previewEdgesGenerated) return;
   object.userData.previewEdgesGenerated = true;
 
-  const edgeMaterial = new LineBasicMaterial({
+  const sharedEdgeMaterial = new LineBasicMaterial({
     color: '#334155',
     transparent: true,
     opacity: 0.38,
     depthWrite: false,
   });
+  object.userData.previewEdgeMaterial = sharedEdgeMaterial;
   const meshes: Mesh[] = [];
   object.traverse(child => {
     if (child instanceof Mesh) meshes.push(child);
   });
   meshes.forEach(mesh => {
-    const edges = new LineSegments(new EdgesGeometry(mesh.geometry, 35), edgeMaterial.clone());
+    const edges = new LineSegments(new EdgesGeometry(mesh.geometry, 35), sharedEdgeMaterial);
     edges.name = 'preview-edges';
     edges.visible = true;
     edges.renderOrder = 2;
     edges.userData.isPreviewEdges = true;
     mesh.add(edges);
   });
-  edgeMaterial.dispose();
+}
+
+function getSharedXrayMaterial(object: Object3D): MeshStandardMaterial {
+  if (!(object.userData.previewXrayMaterial instanceof MeshStandardMaterial)) {
+    object.userData.previewXrayMaterial = xrayMaterial.clone();
+  }
+  return object.userData.previewXrayMaterial as MeshStandardMaterial;
 }
 
 function applyModelDisplayState(
@@ -1124,24 +1184,25 @@ function applyModelDisplayState(
     ensureModelEdges(object);
   }
 
+  const sharedXray = xrayEnabled ? getSharedXrayMaterial(object) : null;
+  const updatedMaterials = new Set<Material>();
+
   object.traverse(child => {
     if (child.userData.isPreviewEdges && child instanceof LineSegments) {
       child.visible = edgesEnabled;
-      applyMaterialClipping(child.material, clippingPlanes);
+      applyMaterialClippingOnce(child.material, clippingPlanes, updatedMaterials);
       return;
     }
     if (!(child instanceof Mesh)) return;
 
-    if (xrayEnabled) {
-      child.material = Array.isArray(child.material)
-        ? child.material.map(() => xrayMaterial.clone())
-        : xrayMaterial.clone();
-    } else {
-      child.material = Array.isArray(child.material)
-        ? child.material.map(material => material.userData.previewMaterial as Material || clayMaterial.clone())
-        : child.material.userData.previewMaterial as Material || clayMaterial.clone();
+    if (xrayEnabled && sharedXray) {
+      child.material = Array.isArray(child.userData.previewMaterial)
+        ? child.userData.previewMaterial.map(() => sharedXray)
+        : sharedXray;
+    } else if (child.userData.previewMaterial) {
+      child.material = child.userData.previewMaterial as Material | Material[];
     }
-    applyMaterialClipping(child.material, clippingPlanes);
+    applyMaterialClippingOnce(child.material, clippingPlanes, updatedMaterials);
   });
 }
 
@@ -1154,13 +1215,41 @@ function applyModelPerformanceState(object: Object3D, { shadowsEnabled }: { shad
   });
 }
 
-function applyMaterialClipping(materialOrMaterials: Material | Material[], clippingPlanes: Plane[]): void {
+function applyMaterialClippingOnce(
+  materialOrMaterials: Material | Material[],
+  clippingPlanes: Plane[],
+  visited: Set<Material>,
+): void {
   const materials = Array.isArray(materialOrMaterials) ? materialOrMaterials : [materialOrMaterials];
   materials.forEach(material => {
+    if (!material || visited.has(material)) return;
+    visited.add(material);
     material.clippingPlanes = clippingPlanes;
     material.clipShadows = clippingPlanes.length > 0;
     material.needsUpdate = true;
   });
+}
+
+function isDisposableTexture(value: unknown): value is { isTexture: true; dispose: () => void } {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && 'isTexture' in value
+    && (value as { isTexture?: unknown }).isTexture === true
+    && 'dispose' in value
+    && typeof (value as { dispose?: unknown }).dispose === 'function',
+  );
+}
+
+function disposeMaterialWithTextures(material: Material, disposedMaterials: Set<Material>): void {
+  if (!material || disposedMaterials.has(material)) return;
+  disposedMaterials.add(material);
+  for (const value of Object.values(material as unknown as Record<string, unknown>)) {
+    if (isDisposableTexture(value)) {
+      value.dispose();
+    }
+  }
+  material.dispose();
 }
 
 function disposeModelObject(object: Object3D): void {
@@ -1174,14 +1263,21 @@ function disposeModelObject(object: Object3D): void {
         disposedGeometries.add(geometry);
       }
       const materials = Array.isArray(child.material) ? child.material : [child.material];
-      materials.forEach(material => {
-        if (material && !disposedMaterials.has(material)) {
-          material.dispose();
-          disposedMaterials.add(material);
-        }
-      });
+      materials.forEach(material => disposeMaterialWithTextures(material, disposedMaterials));
+      const previewMaterials = Array.isArray(child.userData.previewMaterial)
+        ? child.userData.previewMaterial
+        : child.userData.previewMaterial
+          ? [child.userData.previewMaterial]
+          : [];
+      previewMaterials.forEach((material: Material) => disposeMaterialWithTextures(material, disposedMaterials));
     }
   });
+  if (object.userData.previewEdgeMaterial instanceof Material) {
+    disposeMaterialWithTextures(object.userData.previewEdgeMaterial, disposedMaterials);
+  }
+  if (object.userData.previewXrayMaterial instanceof Material) {
+    disposeMaterialWithTextures(object.userData.previewXrayMaterial, disposedMaterials);
+  }
 }
 
 function fitCameraToObject(
@@ -1513,6 +1609,18 @@ function ModelPreviewLoading({ label, minHeight }: { label: string; minHeight: n
     <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-slate-50" style={{ minHeight }}>
       <div className="h-12 w-12 animate-spin rounded-full border-4 border-blue-100 border-t-blue-500" />
       <span className="text-xs font-bold uppercase tracking-widest text-slate-400">{label}</span>
+    </div>
+  );
+}
+
+function CompositionGridOverlay() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[5]">
+      <div className="absolute inset-y-0 left-1/3 w-px bg-slate-900/25" />
+      <div className="absolute inset-y-0 left-2/3 w-px bg-slate-900/25" />
+      <div className="absolute inset-x-0 top-1/3 h-px bg-slate-900/25" />
+      <div className="absolute inset-x-0 top-2/3 h-px bg-slate-900/25" />
+      <div className="absolute inset-6 rounded-sm border border-dashed border-slate-900/20" />
     </div>
   );
 }

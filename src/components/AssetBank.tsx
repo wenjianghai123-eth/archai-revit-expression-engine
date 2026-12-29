@@ -21,10 +21,16 @@ import {
 } from 'lucide-react';
 import { AssetModel, PromptTemplate } from '../types';
 import { downloadUrl } from '../utils/download';
-import { convertModelAsset, deleteModelAsset, listModelAssets, ModelAssetRecord, uploadModelAsset } from '../lib/api';
+import { convertModelAsset, deleteModelAsset, listModelAssets, ModelAssetRecord, optimizeModelAsset, uploadModelAsset } from '../lib/api';
 import { AspectRatioImage } from './common/AspectRatioImage';
 import { ModelProcessingStatus } from './common/ModelProcessingStatus';
 import { EnterpriseKnowledgeLibrary } from './knowledge/EnterpriseKnowledgeLibrary';
+import {
+  formatModelCount,
+  formatOptimizationReduction,
+  isOptimizationInProgress,
+  readOptimizationStatusLabel,
+} from './modelAssetUtils';
 
 const ModelPreview = lazy(() => import('./AssetModelPreview').then(module => ({ default: module.AssetModelPreview })));
 
@@ -152,8 +158,16 @@ function createModelThumbnail(fileType: AssetModel['fileType']): string {
 
 function mapModelAssetRecord(asset: ModelAssetRecord): AssetModel {
   const convertedUrl = asset.convertedUrl || asset.metadata?.convertedUrl;
+  const optimizedUrl = asset.optimizedUrl || asset.metadata?.optimizedUrl;
+  const previewUrl = asset.previewUrl || asset.metadata?.previewUrl;
   const conversionStatus = asset.conversionStatus || asset.metadata?.conversionStatus || (asset.fileType === 'obj' || asset.fileType === 'dae' || asset.fileType === 'zip' ? 'idle' : undefined);
-  const previewable = Boolean(convertedUrl) || PREVIEWABLE_TYPES.has(asset.fileType);
+  const optimizationStatus = asset.metadata?.optimizationStatus || 'skipped';
+  const hasOptimizedPreview = Boolean(optimizedUrl || previewUrl);
+  const previewable = Boolean(hasOptimizedPreview || convertedUrl) || PREVIEWABLE_TYPES.has(asset.fileType);
+  const faces = asset.metadata?.optimizedFaceCount ?? asset.metadata?.faceCount;
+  const vertices = asset.metadata?.optimizedVertexCount ?? asset.metadata?.vertexCount;
+  const materials = asset.metadata?.materialCount;
+  const textures = asset.metadata?.textureCount;
 
   return {
     id: asset.id,
@@ -161,29 +175,42 @@ function mapModelAssetRecord(asset: ModelAssetRecord): AssetModel {
     fileName: asset.originalFilename,
     fileType: asset.fileType,
     format: asset.format || asset.fileType,
-    modelUrl: asset.url,
+    modelUrl: optimizedUrl || previewUrl || convertedUrl || asset.url,
     originalUrl: asset.originalUrl || asset.metadata?.originalUrl || asset.url,
     convertedUrl,
     convertedFormat: asset.convertedFormat || asset.metadata?.convertedFormat,
     conversionStatus,
     conversionError: asset.conversionError ?? asset.metadata?.conversionError,
     convertedAt: asset.convertedAt || asset.metadata?.convertedAt,
-    previewUrl: asset.previewUrl || asset.metadata?.previewUrl,
-    optimizedUrl: asset.optimizedUrl || asset.metadata?.optimizedUrl,
+    previewUrl,
+    optimizedUrl,
     thumbnailUrl: asset.thumbnailUrl || asset.metadata?.thumbnailUrl,
     metadata: asset.metadata,
+    optimizationStatus,
+    optimizationError: asset.metadata?.optimizationError,
+    originalFileSize: asset.metadata?.originalFileSize || asset.size,
+    optimizedFileSize: asset.metadata?.optimizedFileSize,
+    usesOptimizedPreview: hasOptimizedPreview,
     thumbnail: createModelThumbnail(asset.fileType),
     size: formatFileSize(asset.size),
     date: asset.createdAt.slice(0, 10),
     source: 'uploaded',
     provider: '本地后端',
-    status: 'ready',
-    qualityStatus: asset.fileType === 'obj' || asset.fileType === 'zip' ? 'unknown' : 'usable',
-    vertices: '待分析',
-    triangles: '待分析',
-    materials: '待分析',
-    textures: '待分析',
-    tags: previewable ? ['后端上传', '可预览'] : ['后端上传', asset.fileType === 'obj' ? 'OBJ 元数据' : '待转换'],
+    status: isOptimizationInProgress(optimizationStatus) ? 'optimizing' : optimizationStatus === 'failed' ? 'failed' : 'ready',
+    qualityStatus: hasOptimizedPreview || convertedUrl
+      ? 'usable'
+      : asset.fileType === 'obj' || asset.fileType === 'zip' || asset.fileType === 'stl'
+        ? 'unknown'
+        : 'usable',
+    vertices: formatModelCount(vertices),
+    triangles: formatModelCount(faces),
+    materials: typeof materials === 'number' ? String(materials) : '待分析',
+    textures: typeof textures === 'number' ? String(textures) : '待分析',
+    tags: hasOptimizedPreview
+      ? ['后端上传', '已轻量化', '可预览']
+      : previewable
+        ? ['后端上传', '可预览']
+        : ['后端上传', asset.fileType === 'obj' ? 'OBJ 元数据' : '待转换'],
     category: '未分类',
     previewable,
     storageWarning: undefined,
@@ -455,10 +482,33 @@ function ModelAssetBank() {
     }
   };
 
+  const handleOptimizeAsset = async (asset: AssetModel) => {
+    if (!asset.id.startsWith('model_') || isOptimizationInProgress(asset.optimizationStatus)) return;
+
+    updateAsset({
+      ...asset,
+      optimizationStatus: 'processing',
+      optimizationError: undefined,
+      status: 'optimizing',
+    });
+
+    try {
+      const updated = mapModelAssetRecord(await optimizeModelAsset(asset.id));
+      updateAsset(updated);
+    } catch (error) {
+      updateAsset({
+        ...asset,
+        optimizationStatus: 'failed',
+        optimizationError: error instanceof Error ? error.message : '模型轻量化失败。',
+        status: 'failed',
+      });
+    }
+  };
+
   const handleFileUpload = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.glb,.gltf,.obj,.dae,.stl,model/gltf-binary,model/gltf+json,model/vnd.collada+xml,model/stl';
+    input.accept = '.glb,.gltf,.obj,.dae,.stl,.zip,model/gltf-binary,model/gltf+json,model/vnd.collada+xml,model/stl,application/zip,application/x-zip-compressed';
     input.onchange = (event: Event) => {
       const target = event.target as HTMLInputElement;
       const file = target.files?.[0];
@@ -520,42 +570,6 @@ function ModelAssetBank() {
           setDetailAsset(newModel);
         })
         .finally(() => setIsUploadingModel(false));
-      return;
-
-      const fileType = getFileExtension(file.name);
-      const previewable = PREVIEWABLE_TYPES.has(fileType);
-      const modelUrl = previewable ? URL.createObjectURL(file) : undefined;
-
-      if (modelUrl) {
-        objectUrlsRef.current.add(modelUrl);
-      }
-
-      const newModel: AssetModel = {
-        id: `uploaded-${Date.now()}`,
-        name: file.name.replace(/\.[^.]+$/, ''),
-        fileName: file.name,
-        fileType,
-        modelUrl,
-        thumbnail: createModelThumbnail(fileType),
-        size: formatFileSize(file.size),
-        date: new Date().toISOString().slice(0, 10),
-        source: 'uploaded',
-        status: 'ready',
-        qualityStatus: 'unknown',
-        vertices: '待分析',
-        triangles: '待分析',
-        materials: '待分析',
-        textures: '待分析',
-        tags: previewable ? ['本地上传', '可预览'] : ['本地上传', 'OBJ 元数据'],
-        category: '未分类',
-        previewable,
-        storageWarning: '模型文件未写入 localStorage。刷新页面后会保留元数据，但预览和下载需要重新上传文件。',
-      };
-
-      setUploadError(null);
-      setModels((previous) => [newModel, ...previous]);
-      setSelectedAsset(newModel);
-      setDetailAsset(newModel);
     };
     input.click();
   };
@@ -878,6 +892,31 @@ function ModelAssetBank() {
                   </div>
                 )}
 
+                {detailAsset.id.startsWith('model_') ? (
+                  <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Web 预览轻量化</p>
+                        <p className="mt-2 text-sm font-bold text-slate-800">{readOptimizationStatusLabel(detailAsset.optimizationStatus)}</p>
+                        <p className="mt-1 text-xs leading-5 text-slate-500">
+                          {detailAsset.optimizedFileSize
+                            ? `原始 ${detailAsset.size} → 轻量化 ${formatFileSize(detailAsset.optimizedFileSize)}${formatOptimizationReduction(detailAsset.originalFileSize, detailAsset.optimizedFileSize) ? `（${formatOptimizationReduction(detailAsset.originalFileSize, detailAsset.optimizedFileSize)}）` : ''}`
+                            : '执行建筑结构保护减面、网格合并、贴图缩放 WebP 压缩与 Draco 几何压缩。'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleOptimizeAsset(detailAsset)}
+                        disabled={isOptimizationInProgress(detailAsset.optimizationStatus)}
+                        className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
+                      >
+                        {isOptimizationInProgress(detailAsset.optimizationStatus) ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                        {detailAsset.optimizationStatus === 'succeeded' ? '重新轻量化' : '立即轻量化'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {canConvertAsset(detailAsset) ? (
                   <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
                     <div className="flex items-start justify-between gap-3">
@@ -912,9 +951,10 @@ function ModelAssetBank() {
                   <DetailRow label="来源" value={sourceLabel(detailAsset.source)} />
                   <DetailRow label="文件格式" value={detailAsset.fileType.toUpperCase()} />
                   <DetailRow label="转换状态" value={conversionStatusLabel(detailAsset)} />
-                  <DetailRow label="文件大小" value={detailAsset.size} />
+                  <DetailRow label="文件大小" value={detailAsset.optimizedFileSize ? `${detailAsset.size} / 轻量 ${formatFileSize(detailAsset.optimizedFileSize)}` : detailAsset.size} />
                   <DetailRow label="顶点数" value={detailAsset.vertices || '待分析'} />
                   <DetailRow label="面数" value={detailAsset.triangles || '待分析'} />
+                  <DetailRow label="网格节点" value={typeof detailAsset.metadata?.optimizedMeshCount === 'number' ? `${formatModelCount(detailAsset.metadata.meshCount)} → ${formatModelCount(detailAsset.metadata.optimizedMeshCount)}` : '待分析'} />
                   <DetailRow label="材质数量" value={detailAsset.materials || '待分析'} />
                   <DetailRow label="贴图数量" value={detailAsset.textures || '待分析'} />
                   <DetailRow label="质量状态" value={qualityLabel(detailAsset.qualityStatus)} />
