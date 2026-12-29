@@ -135,7 +135,7 @@ function readAuthErrorMessage(error: unknown, fallback: string): string {
     return '账号已停用，请联系管理员。';
   }
   if (/后端服务暂不可用|VITE_API_BASE_URL/iu.test(message)) {
-    return '后端服务暂不可用，请检查部署配置。';
+    return '后端认证服务暂不可用，请确认 Express 服务已启动，并检查部署环境变量。';
   }
   return message.trim() || fallback;
 }

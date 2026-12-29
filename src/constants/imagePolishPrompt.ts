@@ -67,6 +67,69 @@ export const IMAGE_POLISH_PRESERVE_STRICTNESS_OPTIONS: Array<{
   { value: 'loose', label: '宽松', description: '仍保持空间逻辑，但允许更强的氛围、细节和真实感提升。' },
 ];
 
+export type ImagePolishAspectRatio = 'source' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '16:9' | '9:16' | '21:9';
+
+export const IMAGE_POLISH_ASPECT_RATIO_OPTIONS: Array<{ value: ImagePolishAspectRatio; label: string }> = [
+  { value: 'source', label: '跟随原图' },
+  { value: '1:1', label: '1:1' },
+  { value: '4:3', label: '4:3' },
+  { value: '3:4', label: '3:4' },
+  { value: '3:2', label: '3:2' },
+  { value: '2:3', label: '2:3' },
+  { value: '16:9', label: '16:9' },
+  { value: '9:16', label: '9:16' },
+  { value: '21:9', label: '21:9' },
+];
+
+const IMAGE_POLISH_PROVIDER_ASPECT_RATIOS = IMAGE_POLISH_ASPECT_RATIO_OPTIONS
+  .map(option => option.value)
+  .filter((value): value is Exclude<ImagePolishAspectRatio, 'source'> => value !== 'source');
+
+export function normalizeImagePolishAspectRatio(value: unknown): ImagePolishAspectRatio {
+  return IMAGE_POLISH_ASPECT_RATIO_OPTIONS.some(option => option.value === value)
+    ? value as ImagePolishAspectRatio
+    : 'source';
+}
+
+export function resolveImagePolishTargetDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  requestedAspectRatio: unknown,
+): { targetWidth: number; targetHeight: number; targetAspectRatio: Exclude<ImagePolishAspectRatio, 'source'> } {
+  const aspectRatio = normalizeImagePolishAspectRatio(requestedAspectRatio);
+  if (aspectRatio === 'source') {
+    return {
+      targetWidth: sourceWidth,
+      targetHeight: sourceHeight,
+      targetAspectRatio: findClosestImagePolishProviderAspectRatio(sourceWidth / sourceHeight),
+    };
+  }
+
+  const targetRatio = readAspectRatioNumber(aspectRatio);
+  const sourceRatio = sourceWidth / sourceHeight;
+  const expandedWidth = targetRatio >= sourceRatio ? Math.round(sourceHeight * targetRatio) : sourceWidth;
+  const expandedHeight = targetRatio >= sourceRatio ? sourceHeight : Math.round(sourceWidth / targetRatio);
+  const scale = Math.min(1, 8192 / Math.max(expandedWidth, expandedHeight));
+  return {
+    targetWidth: Math.max(64, Math.round(expandedWidth * scale)),
+    targetHeight: Math.max(64, Math.round(expandedHeight * scale)),
+    targetAspectRatio: aspectRatio,
+  };
+}
+
+function findClosestImagePolishProviderAspectRatio(sourceRatio: number): Exclude<ImagePolishAspectRatio, 'source'> {
+  return IMAGE_POLISH_PROVIDER_ASPECT_RATIOS.reduce((best, candidate) => (
+    Math.abs(readAspectRatioNumber(candidate) - sourceRatio) < Math.abs(readAspectRatioNumber(best) - sourceRatio)
+      ? candidate
+      : best
+  ), '1:1');
+}
+
+function readAspectRatioNumber(value: Exclude<ImagePolishAspectRatio, 'source'>): number {
+  const [width, height] = value.split(':').map(Number);
+  return width / height;
+}
+
 export const DEFAULT_IMAGE_POLISH_CONTROLS: Record<ImagePolishMode, ImagePolishControls> = {
   conservative: {
     clarity: 'medium',
@@ -173,6 +236,7 @@ export interface ImagePolishPromptInput {
   addPlants?: unknown;
   plantLevel?: unknown;
   preserveStrictness?: unknown;
+  aspectRatio?: unknown;
 }
 
 export function resolveImagePolishMode(value: unknown, enhanceMaterials = false): ImagePolishMode {
@@ -222,8 +286,9 @@ export function resolveImagePolishPrompts(
   const mode = resolveImagePolishMode(normalizedInput.mode, normalizedInput.enhanceMaterials === true);
   const controls = resolveImagePolishControls(normalizedInput.controls, mode);
   const options = resolveImagePolishOptions(normalizedInput);
+  const aspectRatio = normalizeImagePolishAspectRatio(normalizedInput.aspectRatio);
   const basePrompt = buildImagePolishBasePrompt(mode, options);
-  const negativePrompt = buildImagePolishNegativePrompt(mode, options);
+  const negativePrompt = buildImagePolishNegativePrompt(mode, options, aspectRatio);
   const controlPrompt = (Object.keys(controls) as Array<keyof ImagePolishControls>)
     .map(key => `- ${CONTROL_PROMPT_LABELS[key]}：${CONTROL_LEVEL_PROMPTS[controls[key]]}。`)
     .join('\n');
@@ -244,9 +309,18 @@ export function resolveImagePolishPrompts(
       buildPreserveStrictnessPrompt(options.preserveStrictness),
       '',
       hardBoundary,
+      '',
+      buildImagePolishAspectRatioPrompt(aspectRatio),
     ].join('\n'),
     negativePrompt,
   };
+}
+
+function buildImagePolishAspectRatioPrompt(aspectRatio: ImagePolishAspectRatio): string {
+  if (aspectRatio === 'source') {
+    return '图片比例：严格跟随上传原图的宽高比。完整保留原图画面，不得裁切、拉伸、压缩或改变画布比例。';
+  }
+  return `图片比例：输出必须为 ${aspectRatio}。仅允许通过向画面边缘自然扩图、补全合理环境并轻微调整留白来适配构图；不得裁切原图主体，不得拉伸、压缩或变形原图内容。除适配 ${aspectRatio} 画布所必需的扩图与留白外，保持原始主体、结构、镜头、透视和空间关系不变。本条画幅适配要求优先于上文的画幅保持措辞。`;
 }
 
 export function getPeopleLevelPrompt(value: ImagePolishElementLevel): string {
@@ -337,11 +411,20 @@ function buildHardBoundary(mode: ImagePolishMode, options: ImagePolishOptions): 
   return '最终硬性约束：不得新增人物、绿植、家具、装饰物或建筑构件；不得替换材质，不得改变颜色，不得改变结构、相机、透视、构图或画幅。';
 }
 
-function buildImagePolishNegativePrompt(mode: ImagePolishMode, options: ImagePolishOptions): string {
+function buildImagePolishNegativePrompt(
+  mode: ImagePolishMode,
+  options: ImagePolishOptions,
+  aspectRatio: ImagePolishAspectRatio,
+): string {
   if (!options.addPeople && !options.addPlants) {
-    if (isImagePolishMaterializationMode(mode)) return IMAGE_POLISH_MATERIAL_ENHANCE_NEGATIVE_PROMPT;
-    if (mode === 'standard') return IMAGE_POLISH_STANDARD_NEGATIVE_PROMPT;
-    return IMAGE_POLISH_DEFAULT_NEGATIVE_PROMPT;
+    const basePrompt = isImagePolishMaterializationMode(mode)
+      ? IMAGE_POLISH_MATERIAL_ENHANCE_NEGATIVE_PROMPT
+      : mode === 'standard'
+        ? IMAGE_POLISH_STANDARD_NEGATIVE_PROMPT
+        : IMAGE_POLISH_DEFAULT_NEGATIVE_PROMPT;
+    return aspectRatio === 'source'
+      ? `${basePrompt} 禁止裁切、拉伸、压缩或改变原图比例。`
+      : `${basePrompt.replaceAll('改变构图和画幅', '无关构图改动').replaceAll('改变构图、改变画幅', '无关构图改动')} 禁止裁切、拉伸、压缩或变形原图内容；禁止用裁切代替扩图。`;
   }
 
   const forbidden = [
@@ -360,7 +443,8 @@ function buildImagePolishNegativePrompt(mode: ImagePolishMode, options: ImagePol
     '改变建筑构件',
     '改变相机角度',
     '改变透视',
-    '改变构图和画幅',
+    aspectRatio === 'source' ? '改变构图和画幅' : '无关构图改动',
+    '裁切、拉伸、压缩或变形原图内容',
     '移动或删除主要家具',
     '重新设计',
     '错误阴影',

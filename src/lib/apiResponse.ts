@@ -26,6 +26,11 @@ export async function parseApiResponse<T>(response: Response): Promise<T | null>
   const text = await response.text();
 
   if (!text.trim()) {
+    if (!response.ok) {
+      throw new Error(
+        `后端服务暂不可用（HTTP ${response.status}，响应体为空）。请检查 Express 后端运行状态和部署环境变量。`,
+      );
+    }
     throw new Error(`API returned empty response. status=${response.status}`);
   }
 

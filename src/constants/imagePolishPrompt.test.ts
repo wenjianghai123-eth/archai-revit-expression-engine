@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   getPeopleLevelPrompt,
+  normalizeImagePolishAspectRatio,
   resolveImagePolishControls,
   resolveImagePolishOptions,
   resolveImagePolishPrompts,
+  resolveImagePolishTargetDimensions,
 } from './imagePolishPrompt';
 
 describe('image polish prompt compiler', () => {
@@ -39,6 +41,40 @@ describe('image polish prompt compiler', () => {
     expect(result.prompt).toContain('最终硬性约束：不得新增人物、绿植、家具、装饰物或建筑构件');
     expect(result.negativePrompt).toContain('禁止新增人物');
     expect(result.negativePrompt).toContain('people, person, pedestrian, crowd, staff, visitor');
+    expect(result.prompt).toContain('严格跟随上传原图的宽高比');
+    expect(result.prompt).toContain('不得裁切、拉伸、压缩');
+  });
+
+  it('normalizes image ratios and expands the canvas without shrinking source content', () => {
+    expect(normalizeImagePolishAspectRatio(undefined)).toBe('source');
+    expect(normalizeImagePolishAspectRatio('invalid')).toBe('source');
+    expect(resolveImagePolishTargetDimensions(1200, 800, 'source')).toEqual({
+      targetWidth: 1200,
+      targetHeight: 800,
+      targetAspectRatio: '3:2',
+    });
+    expect(resolveImagePolishTargetDimensions(1200, 800, '16:9')).toEqual({
+      targetWidth: 1422,
+      targetHeight: 800,
+      targetAspectRatio: '16:9',
+    });
+    expect(resolveImagePolishTargetDimensions(1200, 800, '2:3')).toEqual({
+      targetWidth: 1200,
+      targetHeight: 1800,
+      targetAspectRatio: '2:3',
+    });
+  });
+
+  it('maps an explicit ratio to outpainting instructions instead of crop or stretch', () => {
+    const result = resolveImagePolishPrompts({
+      mode: 'conservative',
+      aspectRatio: '21:9',
+    });
+
+    expect(result.prompt).toContain('输出必须为 21:9');
+    expect(result.prompt).toContain('自然扩图');
+    expect(result.prompt).toContain('不得裁切原图主体');
+    expect(result.negativePrompt).toContain('禁止用裁切代替扩图');
   });
 
   it('keeps the legacy enhanceMaterials flag compatible with materialization mode', () => {

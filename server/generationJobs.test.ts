@@ -1873,8 +1873,13 @@ describe('POST /api/generation-jobs asset ownership', () => {
         preserveStructure: true,
         preserveCamera: true,
         preserveColor: true,
+        aspectRatio: 'source',
+        keepOriginalAspectRatio: true,
       },
     });
+    expect(response.body.data.job.config.targetAspectRatio).not.toBe('16:9');
+    expect(response.body.data.job.config.apiyiAspectRatio).toBeUndefined();
+    expect(response.body.data.job.prompt).toContain('严格跟随上传原图的宽高比');
     expect(response.body.data.job.prompt).toContain('\u53cd\u5c04\u4f18\u5316');
     expect(response.body.data.job.prompt).toContain('\u4e25\u7981\u65b0\u589e');
   });
@@ -1950,6 +1955,33 @@ describe('POST /api/generation-jobs asset ownership', () => {
       promptMode: 'materialization',
     });
     expect(response.body.data.job.prompt).toContain('\u6267\u884c');
+  });
+
+  it('accepts an explicit image-polish ratio without changing other generation contracts', async () => {
+    const project = await storage.createProject({ userId: DEV_AUTH_USER_ID, name: 'Image polish ratio project' });
+    const source = await createImageAssetForUser(DEV_AUTH_USER_ID);
+
+    const response = await request(app).post('/api/generation-jobs').send({
+      projectId: project.id,
+      mode: 'inpaint',
+      step: 'image_polish',
+      prompt: '',
+      inputAssetIds: [source.id],
+      config: {
+        sourceImageAssetId: source.id,
+        aspectRatio: '21:9',
+      },
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.body.data.job.config).toMatchObject({
+      aspectRatio: '21:9',
+      targetAspectRatio: '21:9',
+      apiyiAspectRatio: '21:9',
+      keepOriginalAspectRatio: false,
+    });
+    expect(response.body.data.job.prompt).toContain('输出必须为 21:9');
+    expect(response.body.data.job.prompt).toContain('自然扩图');
   });
 });
 
@@ -3117,28 +3149,58 @@ describe('asset uploads', () => {
   });
 
   it('can manually trigger optimization for an uploaded GLB and write preview urls', async () => {
-    const response = await request(app)
-      .post('/api/assets/models')
-      .attach('file', Buffer.from('glTFmock'), { filename: 'manual-preview.glb', contentType: 'model/gltf-binary' });
+    const { setModelOptimizationRunnerForTests } = await import('./modelOptimizationService');
+    const { writeFile } = await import('node:fs/promises');
+    setModelOptimizationRunnerForTests(async ({ outputPath }) => {
+      await writeFile(outputPath, Buffer.from('glTFopt'));
+      return {
+        metrics: {
+          originalFaces: 50000,
+          optimizedFaces: 12000,
+          originalVertices: 36000,
+          optimizedVertices: 9000,
+          originalMeshCount: 120,
+          optimizedMeshCount: 1,
+          materialCount: 4,
+          textureCount: 3,
+          resizedTextureCount: 3,
+          dracoCompressed: true,
+          imageFormat: 'WEBP',
+          durationMs: 120,
+        },
+      };
+    });
 
-    expect(response.status).toBe(201);
-    const assetId = response.body.data.asset.id;
+    try {
+      const response = await request(app)
+        .post('/api/assets/models')
+        .attach('file', Buffer.from('glTFmock-larger-original'), { filename: 'manual-preview.glb', contentType: 'model/gltf-binary' });
 
-    const optimizeResponse = await request(app).post(`/api/assets/models/${encodeURIComponent(assetId)}/optimize`);
-    expect(optimizeResponse.status).toBe(200);
-    expect(optimizeResponse.body.data.asset.metadata.optimizationStatus).toBe('processing');
+      expect(response.status).toBe(201);
+      const assetId = response.body.data.asset.id;
 
-    const deadline = Date.now() + 3000;
-    let optimizedAsset = optimizeResponse.body.data.asset;
-    while (Date.now() < deadline) {
-      const getResponse = await request(app).get(`/api/assets/models/${encodeURIComponent(assetId)}`);
-      optimizedAsset = getResponse.body.data.asset;
-      if (optimizedAsset.metadata?.optimizationStatus === 'succeeded') break;
-      await new Promise(resolve => setTimeout(resolve, 50));
+      const optimizeResponse = await request(app).post(`/api/assets/models/${encodeURIComponent(assetId)}/optimize`);
+      expect(optimizeResponse.status).toBe(200);
+      expect(optimizeResponse.body.data.asset.metadata.optimizationStatus).toBe('processing');
+
+      const deadline = Date.now() + 3000;
+      let optimizedAsset = optimizeResponse.body.data.asset;
+      while (Date.now() < deadline) {
+        const getResponse = await request(app).get(`/api/assets/models/${encodeURIComponent(assetId)}`);
+        optimizedAsset = getResponse.body.data.asset;
+        if (optimizedAsset.metadata?.optimizationStatus === 'succeeded') break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+
+      expect(optimizedAsset.metadata.optimizationStatus).toBe('succeeded');
+      expect(optimizedAsset.previewUrl || optimizedAsset.optimizedUrl).toContain('/uploads/models/preview/');
+      expect(optimizedAsset.metadata.optimizedFileSize).toBeLessThan(optimizedAsset.size);
+      expect(optimizedAsset.metadata.faceCount).toBe(50000);
+      expect(optimizedAsset.metadata.optimizedFaceCount).toBe(12000);
+      expect(optimizedAsset.metadata.dracoCompressed).toBe(true);
+    } finally {
+      setModelOptimizationRunnerForTests(null);
     }
-
-    expect(optimizedAsset.metadata.optimizationStatus).toBe('succeeded');
-    expect(optimizedAsset.previewUrl || optimizedAsset.optimizedUrl).toContain('/uploads/models/preview/');
   });
 
   it('treats files over 600MB as over the model upload limit', () => {

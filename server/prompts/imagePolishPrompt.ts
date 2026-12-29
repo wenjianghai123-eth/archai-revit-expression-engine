@@ -12,4 +12,6 @@ export {
   resolveImagePolishMode,
   resolveImagePolishPrompts,
   isImagePolishMaterializationMode,
+  normalizeImagePolishAspectRatio,
+  resolveImagePolishTargetDimensions,
 } from '../../src/constants/imagePolishPrompt';

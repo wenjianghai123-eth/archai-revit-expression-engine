@@ -88,6 +88,32 @@ describe('API易 Nano Banana 2 provider', () => {
     expect(body.generationConfig.imageConfig.aspectRatio).toBe('2:1');
   });
 
+  it('passes the resolved image-polish aspect ratio to APIYI', async () => {
+    const requests: RequestInit[] = [];
+    const provider = createApiYiNanoBanana2Provider({
+      apiKey: 'test-key',
+      fetchImpl: vi.fn(async (_url, init) => {
+        requests.push(init || {});
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: onePixelPng.replace(/^data:image\/png;base64,/u, '') } }] } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }) as typeof fetch,
+    });
+
+    await provider.generateImage(createInput({
+      mode: 'inpaint',
+      step: 'image_polish',
+      targetAspectRatio: '21:9',
+      config: {
+        step: 'image_polish',
+        generationStep: 'image_polish',
+        featureKey: 'image_polish',
+        aspectRatio: '21:9',
+      },
+    }));
+
+    const body = JSON.parse(String(requests[0].body)) as { generationConfig: { imageConfig: { aspectRatio: string } } };
+    expect(body.generationConfig.imageConfig.aspectRatio).toBe('21:9');
+  });
+
   it('uses the panorama-generation branch with a locked 2:1 APIYI request', async () => {
     const requests: RequestInit[] = [];
     const provider = createApiYiNanoBanana2Provider({

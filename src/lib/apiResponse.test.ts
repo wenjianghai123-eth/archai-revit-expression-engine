@@ -14,6 +14,14 @@ describe('parseApiResponse', () => {
     await expect(parseApiResponse(response)).rejects.toThrow('API returned empty response. status=200');
   });
 
+  it('explains that an empty 500 response is a backend deployment problem', async () => {
+    const response = new Response('', { status: 500 });
+
+    await expect(parseApiResponse(response)).rejects.toThrow(
+      '后端服务暂不可用（HTTP 500，响应体为空）。请检查 Express 后端运行状态和部署环境变量。',
+    );
+  });
+
   it('throws a clear error for HTML responses', async () => {
     const response = new Response('<!doctype html><html><body>Oops</body></html>', {
       status: 404,
