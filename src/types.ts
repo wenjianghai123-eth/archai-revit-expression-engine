@@ -263,7 +263,9 @@ export type FreeReferenceFocusArea = 'full' | 'center' | 'foreground' | 'backgro
 export type FreeReferenceStructureControl = 'strict' | 'balanced' | 'creative';
 export type FreeReferenceCandidateCount = 1 | 2 | 4;
 export type FreeReferenceAspectRatio = 'source' | '1:1' | '4:3' | '3:2' | '16:9' | '9:16' | '2:1' | '3:4';
-export type FreeReferenceWorkflowMode = 'custom' | 'quick-style';
+export type FreeReferenceWorkflowMode = 'custom' | 'quick-style' | 'renovation';
+export type RenovationSourceType = 'rough-shell' | 'old-renovation';
+export type RenovationSpaceType = 'living-room' | 'dining-kitchen' | 'bedroom' | 'office' | 'retail' | 'facade';
 
 export interface FloorplanRoomLabel {
   id: string;
@@ -405,6 +407,18 @@ export interface ModelSnapshotCamera {
 
 export type ModelCameraPreset = 'interior' | 'exterior-front' | 'exterior-side' | 'bird-eye' | 'top' | 'custom';
 
+export interface Model3DStudioHandoff {
+  sourceModelAssetId?: string;
+  modelStyleAnchorAssetId?: string;
+  modelStyleAnchorUrl?: string;
+  modelStyleAnchorLabel?: string;
+  modelConsistencyLock?: boolean;
+  renderStyle?: string;
+  atmosphere?: string;
+  lighting?: string;
+  customPrompt?: string;
+}
+
 export interface ModelViewBookmark {
   id: string;
   name: string;
@@ -517,6 +531,19 @@ export interface ModelOptimizationMetadata {
   optimizationError?: string;
   faceCount?: number;
   optimizedFaceCount?: number;
+  vertexCount?: number;
+  optimizedVertexCount?: number;
+  meshCount?: number;
+  optimizedMeshCount?: number;
+  materialCount?: number;
+  textureCount?: number;
+  resizedTextureCount?: number;
+  dracoCompressed?: boolean;
+  imageFormat?: string;
+  compressionRatio?: number;
+  optimizationDurationMs?: number;
+  optimizedFilename?: string;
+  convertedFilename?: string;
   createdAt?: string;
   completedAt?: string;
 }
@@ -686,6 +713,10 @@ export interface GenerationConfig {
   modelViewBatchId?: string;
   modelViewBatchIndex?: number;
   modelViewBatchCount?: number;
+  modelStyleAnchorAssetId?: string;
+  modelStyleAnchorUrl?: string;
+  modelStyleAnchorLabel?: string;
+  modelConsistencyLock?: boolean;
   panoramaAssetId?: string;
   panoramaSourceAssetId?: string;
   panoramaReferenceAssetIds?: string[];
@@ -703,6 +734,9 @@ export interface GenerationConfig {
   freeReferenceWorkflowMode?: FreeReferenceWorkflowMode;
   freeReferenceStylePresetId?: string;
   freeReferenceStylePromptHint?: string;
+  renovationSourceType?: RenovationSourceType;
+  renovationSpaceType?: RenovationSpaceType;
+  renovationStyleId?: string;
   placementGuideAssetId?: string;
   placementPreviewAssetId?: string;
   placementMaskAssetId?: string;

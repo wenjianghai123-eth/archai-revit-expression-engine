@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -15,10 +15,12 @@ import {
   createPromptTemplate,
   createModelAsset,
   createProject,
+  createShareFeedback,
   createUserProfile,
   createGenerationResult,
   createShareLink,
   listProjectShareLinks,
+  listShareFeedback,
   deleteModelAsset,
   ensureAppDatabase,
   CreditBalance,
@@ -48,6 +50,8 @@ import {
   listUserProfiles,
   Project,
   revokeShareLink,
+  ShareFeedback,
+  ShareFeedbackDecision,
   ShareLink,
   softDeleteProject,
   deletePromptTemplate,
@@ -60,11 +64,14 @@ import {
   ApiResponse,
   apiError,
   apiOk,
+  applySecurityHeaders,
+  attachRequestContext,
   configureCors,
   createErrorHandler,
   requireAdmin,
   sanitizeLogText,
 } from './http';
+import { buildSystemHealthReport, checkRuntimeSchemaHealth } from './schemaHealth';
 import {
   getDefaultModelMimeType,
   getImageExtension,
@@ -102,7 +109,11 @@ import { authenticateSupabasePassword, createSupabaseAuthUser, getSupabaseAdminC
 import { getModelConversionConfig } from './modelConversionService';
 import { getModelOptimizationConfig } from './modelOptimizationService';
 import { polishPromptText, PromptPolishRequest, PromptPolishResult } from './promptPolishService';
-import { isImagePolishMaterializationMode, resolveImagePolishPrompts } from './prompts/imagePolishPrompt';
+import {
+  isImagePolishMaterializationMode,
+  normalizeImagePolishAspectRatio,
+  resolveImagePolishPrompts,
+} from './prompts/imagePolishPrompt';
 import { compileFloorPlanMaterialPrompt, readFloorPlanMaterialPromptInput } from './prompts/floorPlanMaterialPrompt';
 
 export const app = express();
@@ -139,6 +150,16 @@ interface GenerateRequestBody {
 
 type MaskMode = 'asset-mask' | 'full-image';
 
+interface PublicShareFeedback {
+  id: string;
+  generationId: string;
+  resultId: string | null;
+  reviewerName: string;
+  decision: ShareFeedbackDecision;
+  comment: string;
+  createdAt: string;
+}
+
 interface PublicSharePayload {
   link: {
     permission: ShareLink['permission'];
@@ -150,6 +171,7 @@ interface PublicSharePayload {
     description: string;
   };
   generations: PublicGenerationRecord[];
+  feedback: PublicShareFeedback[];
 }
 
 interface PublicGenerationRecord {
@@ -413,18 +435,36 @@ const legacyImageUploadHandler = async (
   }
 };
 
+app.disable('x-powered-by');
+app.use(attachRequestContext);
+app.use(applySecurityHeaders);
 app.use(configureCors);
 app.use(express.json({ limit: jsonLimit }));
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(uploadsDir, {
+  etag: true,
+  setHeaders: (res, filePath) => {
+    const normalized = filePath.replace(/\\/g, '/');
+    if (normalized.includes('/models/preview/')) {
+      res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+    }
+  },
+}));
 app.use(attachAuthUser);
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    ok: true,
-    status: 'healthy',
-    version,
-    provider: getGenerationProviderName(),
-  });
+app.get('/api/health', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const deep = req.query.deep === '1' || req.query.deep === 'true';
+    const report = await buildSystemHealthReport({
+      version,
+      provider: getGenerationProviderName(),
+      deep,
+    });
+    res.status(report.ok ? 200 : 503).json(report);
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.get('/api/ai-providers', (_req: Request, res: Response) => {
@@ -920,6 +960,25 @@ app.get('/api/projects/:id/share-links', requireAuth, async (
   }
 });
 
+app.get('/api/projects/:id/share-feedback', requireAuth, async (
+  req: Request,
+  res: Response<ApiResponse<{ feedback: PublicShareFeedback[] }>>,
+  next: NextFunction,
+) => {
+  try {
+    const project = await getProject(req.params.id, getRequiredCurrentUser(req).id);
+    if (!project) {
+      res.status(404).json(apiError('Project not found.', 'PROJECT_NOT_FOUND'));
+      return;
+    }
+
+    const feedback = await listShareFeedback(project.id);
+    res.json(apiOk({ feedback: feedback.map(toPublicShareFeedback) }));
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.delete('/api/projects/:id/share-links/:shareLinkId', requireAuth, async (
   req: Request,
   res: Response<ApiResponse<{ shareLink: ShareLink }>>,
@@ -1063,8 +1122,65 @@ app.get('/api/share/:token', async (
       return;
     }
 
+    const [generations, feedback] = await Promise.all([
+      listProjectGenerations(project.id, project.userId),
+      listShareFeedback(project.id),
+    ]);
+    res.json(apiOk({ share: toPublicSharePayload(project, shareLink, generations, feedback) }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/share/:token/feedback', shareFeedbackRateLimiter, async (
+  req: Request,
+  res: Response<ApiResponse<{ feedback: PublicShareFeedback }>>,
+  next: NextFunction,
+) => {
+  try {
+    const shareLink = await getShareLinkByToken(req.params.token);
+    if (!shareLink) {
+      res.status(404).json(apiError('分享链接不存在或已失效。', 'SHARE_LINK_NOT_FOUND'));
+      return;
+    }
+    if (shareLink.revokedAt) {
+      res.status(410).json(apiError('分享链接已撤销。', 'SHARE_LINK_REVOKED'));
+      return;
+    }
+    if (new Date(shareLink.expiresAt).getTime() <= Date.now()) {
+      res.status(410).json(apiError('分享链接已过期。', 'SHARE_LINK_EXPIRED'));
+      return;
+    }
+
+    const project = await getProject(shareLink.projectId);
+    if (!project) {
+      res.status(404).json(apiError('分享的项目不存在或已被删除。', 'PROJECT_NOT_FOUND'));
+      return;
+    }
+
+    const parsed = validateShareFeedbackBody(req.body);
+    if (parsed.ok === false) {
+      res.status(400).json(apiError(parsed.error.message, parsed.error.code));
+      return;
+    }
+
     const generations = await listProjectGenerations(project.id, project.userId);
-    res.json(apiOk({ share: toPublicSharePayload(project, shareLink, generations) }));
+    const matchedGeneration = generations.find(item => item.id === parsed.value.generationId);
+    if (!matchedGeneration) {
+      res.status(404).json(apiError('对应的方案记录不存在。', 'SHARE_GENERATION_NOT_FOUND'));
+      return;
+    }
+
+    const created = await createShareFeedback({
+      projectId: project.id,
+      shareLinkId: shareLink.id,
+      generationId: matchedGeneration.id,
+      resultId: parsed.value.resultId ?? null,
+      reviewerName: parsed.value.reviewerName,
+      decision: parsed.value.decision,
+      comment: parsed.value.comment,
+    });
+    res.status(201).json(apiOk({ feedback: toPublicShareFeedback(created) }));
   } catch (error) {
     next(error);
   }
@@ -1080,8 +1196,21 @@ app.use('/api', (req: Request, res: Response) => {
 });
 
 if (existsSync(distIndexPath)) {
-  app.use(express.static(distDir));
+  app.use(express.static(distDir, {
+    etag: true,
+    setHeaders: (res, filePath) => {
+      const normalized = filePath.replace(/\\/g, '/');
+      if (normalized.includes('/assets/') || normalized.includes('/draco/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (normalized.endsWith('/index.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      }
+    },
+  }));
   app.get('*', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(distIndexPath);
   });
 } else {
@@ -1094,10 +1223,46 @@ export async function startServer(): Promise<void> {
   validateAuthEnvironment();
   await ensureAppDatabase();
   await fileStorageProvider.ensureReady();
+
+  const schemaHealth = await checkRuntimeSchemaHealth().catch(error => ({
+    ok: false,
+    backend: (process.env.DATA_BACKEND || 'json') as 'json' | 'supabase',
+    checkedAt: new Date().toISOString(),
+    issues: [{
+      area: 'schema_health_check',
+      severity: 'warning' as const,
+      message: error instanceof Error ? error.message : String(error),
+      migration: 'supabase/migrations/20260725000000_align_credits_and_share_feedback.sql',
+    }],
+  }));
+  if (schemaHealth.issues.length > 0) {
+    console.warn('[schema-health] 发现数据库结构滞后或缺失项，请执行对应迁移 SQL', schemaHealth.issues);
+  }
+
   await restorePendingGenerationJobs();
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on ${port}`);
+  });
+
+  const gracefulShutdown = (signal: string) => {
+    console.info(`[server] received ${signal}, closing HTTP server gracefully...`);
+    server.close(() => {
+      console.info('[server] HTTP server closed.');
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.warn('[server] forced shutdown after timeout.');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('unhandledRejection', reason => {
+    console.error('[server] unhandled promise rejection', {
+      reason: reason instanceof Error ? sanitizeLogText(reason.message) : sanitizeLogText(String(reason)),
+    });
   });
 }
 
@@ -1759,7 +1924,8 @@ function normalizeDesignVariantConfig(
     return { ok: true };
   }
   if (mode !== 'design-variants') {
-    config.batchCount = mode === 'material-replace'
+    const isFreeReferenceStep = config.step === 'free_reference_image' || config.generationStep === 'free_reference_image';
+    config.batchCount = mode === 'material-replace' || isFreeReferenceStep
       ? config.batchCount
       : isObjectInsertRequestConfig(config) ? readObjectInsertCandidateCount(config) : 1;
     delete config.variantStrategy;
@@ -2589,7 +2755,20 @@ function validateGenerationJobCreateBody(
     config.freeReferenceCandidateCount = candidateCount;
     config.batchCount = candidateCount;
     config.freeReferenceStructureControl = normalizeFreeReferenceStructureControl(config.freeReferenceStructureControl);
-    config.freeReferenceWorkflowMode = config.freeReferenceWorkflowMode === 'quick-style' ? 'quick-style' : 'custom';
+    config.freeReferenceWorkflowMode = config.freeReferenceWorkflowMode === 'quick-style'
+      ? 'quick-style'
+      : config.freeReferenceWorkflowMode === 'renovation'
+        ? 'renovation'
+        : 'custom';
+    if (config.freeReferenceWorkflowMode === 'renovation') {
+      config.renovationSourceType = config.renovationSourceType === 'old-renovation' ? 'old-renovation' : 'rough-shell';
+      config.renovationSpaceType = typeof config.renovationSpaceType === 'string' ? config.renovationSpaceType.trim().slice(0, 40) : 'living-room';
+      config.renovationStyleId = typeof config.renovationStyleId === 'string' ? config.renovationStyleId.trim().slice(0, 60) : 'modern-natural-wood';
+    } else {
+      delete config.renovationSourceType;
+      delete config.renovationSpaceType;
+      delete config.renovationStyleId;
+    }
     config.targetAspectRatio = requestedAspectRatio === 'source'
       ? (typeof config.targetAspectRatio === 'string' ? config.targetAspectRatio : '1:1')
       : requestedAspectRatio;
@@ -2604,6 +2783,7 @@ function validateGenerationJobCreateBody(
     if (!sourceImageAssetId || !inputAssetIds.includes(sourceImageAssetId)) {
       return { ok: false, error: { message: '请先上传原图。', code: 'GENERATION_JOB_IMAGE_POLISH_SOURCE_REQUIRED' } };
     }
+    const imagePolishAspectRatio = normalizeImagePolishAspectRatio(config.aspectRatio);
     const imagePolishPrompts = resolveImagePolishPrompts({
       mode: readImagePolishModeInput(config.imagePolishMode),
       controls: isRecord(config.imagePolishControls) ? config.imagePolishControls : undefined,
@@ -2613,6 +2793,7 @@ function validateGenerationJobCreateBody(
       addPlants: config.addPlants,
       plantLevel: config.plantLevel,
       preserveStrictness: config.preserveStrictness,
+      aspectRatio: imagePolishAspectRatio,
     });
     const imagePolishMode = imagePolishPrompts.mode;
     const imagePolishControls = imagePolishPrompts.controls;
@@ -2644,7 +2825,14 @@ function validateGenerationJobCreateBody(
     config.preserveColor = imagePolishControls.colorPreservation !== 'off';
     config.preserveMaterialAppearance = !enhanceMaterials;
     config.preserveGeometry = true;
-    config.keepOriginalAspectRatio = true;
+    config.aspectRatio = imagePolishAspectRatio;
+    config.keepOriginalAspectRatio = imagePolishAspectRatio === 'source';
+    if (imagePolishAspectRatio === 'source') {
+      delete config.apiyiAspectRatio;
+    } else {
+      config.targetAspectRatio = imagePolishAspectRatio;
+      config.apiyiAspectRatio = imagePolishAspectRatio;
+    }
     delete config.maskMode;
     delete config.maskAssetId;
     delete config.referenceImageAssetId;
@@ -2720,6 +2908,24 @@ function validateGenerationJobCreateBody(
     config.modelViewBatchCount = typeof config.modelViewBatchCount === 'number' && Number.isInteger(config.modelViewBatchCount) && config.modelViewBatchCount > 0 && config.modelViewBatchCount <= 20
       ? config.modelViewBatchCount
       : undefined;
+    const rawAnchorAssetId = isNonEmptyString(config.modelStyleAnchorAssetId) ? config.modelStyleAnchorAssetId.trim() : '';
+    const sourceSnapshotId = isNonEmptyString(config.sourceImageAssetId)
+      ? config.sourceImageAssetId
+      : isNonEmptyString(config.snapshotAssetId)
+        ? config.snapshotAssetId
+        : body.inputAssetIds[0];
+    if (rawAnchorAssetId && rawAnchorAssetId !== sourceSnapshotId && body.inputAssetIds.includes(rawAnchorAssetId)) {
+      config.modelStyleAnchorAssetId = rawAnchorAssetId;
+      config.modelStyleAnchorLabel = isNonEmptyString(config.modelStyleAnchorLabel)
+        ? config.modelStyleAnchorLabel.trim().slice(0, 120)
+        : undefined;
+      config.modelConsistencyLock = config.modelConsistencyLock !== false;
+    } else {
+      delete config.modelStyleAnchorAssetId;
+      delete config.modelStyleAnchorLabel;
+      delete config.modelConsistencyLock;
+    }
+    delete config.modelStyleAnchorUrl;
     delete config.modelViewBookmarks;
   }
   if (generationMode === 'panorama-roam-render') {
@@ -2743,6 +2949,23 @@ function validateGenerationJobCreateBody(
     config.targetHeight = isReasonableImageDimension(config.targetHeight) ? config.targetHeight : 1024;
     config.apiyiImageSize = config.panoramaQuality === 'standard' ? '2K' : '4K';
     if (isNonEmptyString(config.sourceModelAssetId)) config.sourceModelAssetId = config.sourceModelAssetId.trim();
+    const allowedPanoramaInputIds = body.inputAssetIds;
+    const rawPanoramaAnchorId = isNonEmptyString(config.modelStyleAnchorAssetId) ? config.modelStyleAnchorAssetId.trim() : '';
+    if (rawPanoramaAnchorId && rawPanoramaAnchorId !== panoramaAssetId && allowedPanoramaInputIds.includes(rawPanoramaAnchorId)) {
+      config.modelStyleAnchorAssetId = rawPanoramaAnchorId;
+      config.modelStyleAnchorLabel = isNonEmptyString(config.modelStyleAnchorLabel)
+        ? config.modelStyleAnchorLabel.trim().slice(0, 120)
+        : undefined;
+      config.modelConsistencyLock = config.modelConsistencyLock !== false;
+      const existingRefs = readStringArray(config.panoramaReferenceAssetIds).filter(id => id !== panoramaAssetId && allowedPanoramaInputIds.includes(id));
+      config.panoramaReferenceAssetIds = Array.from(new Set([rawPanoramaAnchorId, ...existingRefs])).slice(0, 6);
+      config.panoramaReferenceMode = 'reference_guided';
+    } else {
+      delete config.modelStyleAnchorAssetId;
+      delete config.modelStyleAnchorLabel;
+      delete config.modelConsistencyLock;
+    }
+    delete config.modelStyleAnchorUrl;
   }
   if (generationStep === 'object_insert') {
     const inputAssetIds = body.inputAssetIds.map(item => item.trim());
@@ -3034,7 +3257,7 @@ function validateGenerationJobCreateBody(
   if (config.targetAspectRatio !== undefined && typeof config.targetAspectRatio !== 'string') {
     return { ok: false, error: { message: 'targetAspectRatio must be a string.', code: 'GENERATION_JOB_ASPECT_RATIO_INVALID' } };
   }
-  if (usesStandardImageAspectRatio(generationMode) && generationStep !== 'free_reference_image') {
+  if (usesStandardImageAspectRatio(generationMode) && generationStep !== 'free_reference_image' && generationStep !== 'image_polish') {
     config.targetAspectRatio = '16:9';
     config.aspectRatio = '16:9';
     config.apiyiAspectRatio = '16:9';
@@ -3159,6 +3382,7 @@ function validateGenerationJobCreateBody(
         addPlants: config.addPlants,
         plantLevel: config.plantLevel,
         preserveStrictness: config.preserveStrictness,
+        aspectRatio: config.aspectRatio,
       }).prompt
     : floorPlanMaterialPromptInput
       ? compileFloorPlanMaterialPrompt(floorPlanMaterialPromptInput)
@@ -3191,10 +3415,23 @@ function buildShareUrl(req: Request, token: string): string {
   return `${origin}/share/${token}`;
 }
 
+function toPublicShareFeedback(item: ShareFeedback): PublicShareFeedback {
+  return {
+    id: item.id,
+    generationId: item.generationId,
+    resultId: item.resultId,
+    reviewerName: item.reviewerName,
+    decision: item.decision,
+    comment: item.comment,
+    createdAt: item.createdAt,
+  };
+}
+
 function toPublicSharePayload(
   project: Project,
   shareLink: ShareLink,
   generations: GenerationRecord[],
+  feedback: ShareFeedback[] = [],
 ): PublicSharePayload {
   return {
     link: {
@@ -3224,6 +3461,81 @@ function toPublicSharePayload(
         createdAt: result.createdAt,
       })),
     })),
+    feedback: feedback.map(toPublicShareFeedback),
+  };
+}
+
+const shareFeedbackBuckets = new Map<string, { count: number; windowStartedAt: number }>();
+
+function shareFeedbackRateLimiter(req: Request, res: Response<ApiResponse<never>>, next: NextFunction): void {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const maxPerMinute = Math.max(5, Number(process.env.SHARE_FEEDBACK_RATE_LIMIT_PER_MINUTE || 30));
+  const bucket = shareFeedbackBuckets.get(ip);
+
+  if (!bucket || now - bucket.windowStartedAt >= windowMs) {
+    shareFeedbackBuckets.set(ip, { count: 1, windowStartedAt: now });
+    next();
+    return;
+  }
+
+  if (bucket.count >= maxPerMinute) {
+    res.status(429).json(apiError('提交评审意见过于频繁，请稍后再试。', 'SHARE_FEEDBACK_RATE_LIMITED'));
+    return;
+  }
+
+  bucket.count += 1;
+  next();
+}
+
+function validateShareFeedbackBody(body: unknown):
+  | {
+      ok: true;
+      value: {
+        generationId: string;
+        resultId?: string | null;
+        reviewerName: string;
+        decision: ShareFeedbackDecision;
+        comment: string;
+      };
+    }
+  | { ok: false; error: { code: string; message: string } } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_INVALID', message: '评审请求格式无效。' } };
+  }
+  const record = body as Record<string, unknown>;
+  const generationId = typeof record.generationId === 'string' ? record.generationId.trim() : '';
+  const resultId = typeof record.resultId === 'string' && record.resultId.trim() ? record.resultId.trim() : null;
+  const reviewerName = typeof record.reviewerName === 'string' ? record.reviewerName.trim() : '';
+  const decision = record.decision;
+  const comment = typeof record.comment === 'string' ? record.comment.trim() : '';
+
+  if (!generationId) {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_GENERATION_REQUIRED', message: '请选择要评审的方案记录。' } };
+  }
+  if (!reviewerName || reviewerName.length > 40) {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_REVIEWER_INVALID', message: '请填写 1~40 字的评审人称呼。' } };
+  }
+  if (decision !== 'approved' && decision !== 'needs_revision' && decision !== 'favorite') {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_DECISION_INVALID', message: '不支持的评审结论类型。' } };
+  }
+  if (comment.length > 500) {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_COMMENT_TOO_LONG', message: '评审意见最多支持 500 字。' } };
+  }
+  if (decision === 'needs_revision' && comment.length === 0) {
+    return { ok: false, error: { code: 'SHARE_FEEDBACK_COMMENT_REQUIRED', message: '标记为“需局部修改”时请填写具体修改意见。' } };
+  }
+
+  return {
+    ok: true,
+    value: {
+      generationId,
+      resultId,
+      reviewerName,
+      decision,
+      comment: comment || (decision === 'approved' ? '认可该方案方向。' : '加入备选收藏。'),
+    },
   };
 }
 

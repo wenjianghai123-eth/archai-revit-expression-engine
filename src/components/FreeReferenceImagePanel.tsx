@@ -1,6 +1,6 @@
-import { AlertTriangle, ImagePlus, Loader2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Hammer, ImagePlus, Loader2, Sparkles, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { FreeReferenceCandidateCount, FreeReferenceCrop, FreeReferenceFocusArea, FreeReferenceReference, FreeReferenceRole, FreeReferenceStrength, FreeReferenceStructureControl, GenerationConfig, GenerationRunStateOverride, GenerationStep, ResultSendTargetStep, SecondaryEditAction, StepState, UploadedImage } from '../types';
+import { FreeReferenceCandidateCount, FreeReferenceCrop, FreeReferenceFocusArea, FreeReferenceReference, FreeReferenceRole, FreeReferenceStrength, FreeReferenceStructureControl, GenerationConfig, GenerationRunStateOverride, GenerationStep, RenovationSourceType, RenovationSpaceType, ResultSendTargetStep, SecondaryEditAction, StepState, UploadedImage } from '../types';
 import { getImageAsset, ImageAsset, uploadImageAsset } from '../lib/api';
 import { createLocalPreviewImage, revokeUploadedImagePreview, validateImageFile } from '../utils/file';
 import { formatResultDimensions, getOriginalResultAssetId, getOriginalResultImageUrl } from '../utils/resultImage';
@@ -10,9 +10,16 @@ import { AspectRatioImage } from './common/AspectRatioImage';
 import { GenerationImageViewer } from './common/GenerationImageViewer';
 import { IMAGE_UPLOAD_ACCEPT } from '../utils/imageValidation';
 import { buildFreeReferenceRoleSummary, buildFreeReferenceTargetSize, findFreeReferenceConflicts, freeReferenceAspectRatioOptions, freeReferenceStylePresets } from '../utils/freeReferenceWorkflow';
+import {
+  buildRenovationPrompt,
+  RENOVATION_SOURCE_OPTIONS,
+  RENOVATION_SPACE_OPTIONS,
+  RENOVATION_STYLE_PRESETS,
+} from '../constants/renovationPresets';
 import { normalizeStepGenerationResult } from '../utils/normalizeGenerationResult';
 import { GenerationResultActions } from './common/GenerationResultActions';
 import { NormalizedGenerationProgress } from './common/GenerationProgress';
+import { useClipboardImagePaste } from '../hooks/useClipboardImagePaste';
 
 type UploadKind = 'source' | 'reference';
 
@@ -27,7 +34,17 @@ interface FreeReferenceImagePanelProps {
   onSecondaryEditResult?: (resultId: string, action: SecondaryEditAction) => void;
 }
 
-const resolutionOptions = [1024, 1536, 2048] as const;
+const resolutionTierOptions: Array<{
+  resolution: 1024 | 1536 | 2048;
+  apiyiImageSize: '1K' | '2K' | '4K';
+  qualityMode: 'fast' | 'balanced' | 'high';
+  label: string;
+  hint: string;
+}> = [
+  { resolution: 1024, apiyiImageSize: '1K', qualityMode: 'fast', label: '1K 快试', hint: '探索方向' },
+  { resolution: 1536, apiyiImageSize: '2K', qualityMode: 'balanced', label: '2K 汇报', hint: '常用画质' },
+  { resolution: 2048, apiyiImageSize: '4K', qualityMode: 'high', label: '4K 定稿', hint: '电影细节' },
+];
 const maxReferenceImages = 6;
 const referenceRoleOptions: Array<{ value: FreeReferenceRole; label: string }> = [
   { value: 'style', label: '风格参考' },
@@ -77,8 +94,21 @@ export function FreeReferenceImagePanel({
   const structureControl = state.config.freeReferenceStructureControl || 'balanced';
   const candidateCount = state.config.freeReferenceCandidateCount || 1;
   const workflowMode = state.config.freeReferenceWorkflowMode || 'custom';
+  const renovationSourceType: RenovationSourceType = state.config.renovationSourceType || 'rough-shell';
+  const renovationSpaceType: RenovationSpaceType = state.config.renovationSpaceType || 'living-room';
+  const renovationStyleId = state.config.renovationStyleId || RENOVATION_STYLE_PRESETS[0].id;
   const selectedStylePreset = freeReferenceStylePresets.find(preset => preset.id === state.config.freeReferenceStylePresetId);
-  const effectivePrompt = prompt.trim() || (workflowMode === 'quick-style' ? selectedStylePreset?.promptHint || '' : '');
+  const renovationAutoPrompt = workflowMode === 'renovation'
+    ? buildRenovationPrompt({
+        sourceType: renovationSourceType,
+        spaceType: renovationSpaceType,
+        styleId: renovationStyleId,
+        userNote: prompt,
+      })
+    : '';
+  const effectivePrompt = workflowMode === 'renovation'
+    ? renovationAutoPrompt
+    : (prompt.trim() || (workflowMode === 'quick-style' ? selectedStylePreset?.promptHint || '' : ''));
   const referenceDefinitions = buildFreeReferenceReferences(referenceImages, referenceSettings);
   const conflictWarnings = findFreeReferenceConflicts(referenceDefinitions);
   const selectedResult = state.generationResults.find(result => result.isSelected) || state.generationResults[0];
@@ -121,7 +151,7 @@ export function FreeReferenceImagePanel({
     localObjectUrlsRef.current.clear();
   }, []);
 
-  const handleUpload = async (kind: UploadKind, files: FileList | null) => {
+  const handleUpload = async (kind: UploadKind, files: FileList | File[] | null) => {
     const selectedFiles = Array.from(files || []);
     if (selectedFiles.length === 0) return;
 
@@ -211,6 +241,13 @@ export function FreeReferenceImagePanel({
     }
   };
 
+  useClipboardImagePaste({
+    enabled: !state.isGenerating && !isPreparing,
+    onPasteImage: file => {
+      void handleUpload('source', [file]);
+    },
+  });
+
   const removeReferenceImage = (index: number) => {
     releaseLocalPreview(referenceImages[index], localObjectUrlsRef.current);
     const nextImages = referenceImages.filter((_, itemIndex) => itemIndex !== index);
@@ -274,6 +311,7 @@ export function FreeReferenceImagePanel({
         .slice(0, maxReferenceImages);
       const freeReferenceReferences = buildFreeReferenceReferences(referenceImagesWithAsset, referenceSettings);
       const target = buildFreeReferenceTargetSize(resolution, aspectRatio, sourceWithAsset);
+      const resolutionTier = resolutionTierOptions.find(option => option.resolution === resolution) || resolutionTierOptions[0];
       const configPatch: GenerationConfig = {
         ...state.config,
         prompt: effectivePrompt,
@@ -287,10 +325,15 @@ export function FreeReferenceImagePanel({
         freeReferenceStructureControl: structureControl,
         freeReferenceCandidateCount: candidateCount,
         freeReferenceWorkflowMode: workflowMode,
+        freeReferenceStylePromptHint: workflowMode === 'renovation' ? renovationAutoPrompt : state.config.freeReferenceStylePromptHint,
+        renovationSourceType: workflowMode === 'renovation' ? renovationSourceType : undefined,
+        renovationSpaceType: workflowMode === 'renovation' ? renovationSpaceType : undefined,
+        renovationStyleId: workflowMode === 'renovation' ? renovationStyleId : undefined,
         targetWidth: target.width,
         targetHeight: target.height,
         targetAspectRatio: target.aspectRatio,
-        qualityMode: 'balanced',
+        apiyiImageSize: resolutionTier.apiyiImageSize,
+        qualityMode: resolutionTier.qualityMode,
         batchCount: candidateCount,
       };
 
@@ -338,13 +381,179 @@ export function FreeReferenceImagePanel({
             <p className="mt-1 text-xs font-semibold text-slate-500">原图是主要基础图；参考图可选，上传后用于风格、材质、构图、氛围和细节参考。</p>
           </div>
 
-          <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1">
-            {(['custom', 'quick-style'] as const).map(mode => (
-              <button key={mode} type="button" onClick={() => onUpdateConfig(mode === 'custom' ? { freeReferenceWorkflowMode: mode, freeReferenceStylePresetId: undefined, freeReferenceStylePromptHint: undefined } : { freeReferenceWorkflowMode: mode })} className={`rounded-lg px-3 py-2 text-xs font-black transition ${workflowMode === mode ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500'}`}>
-                {mode === 'custom' ? '自由配置' : '快速风格'}
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
+            {([
+              ['custom', '自由配置'],
+              ['quick-style', '快速风格'],
+              ['renovation', '毛坯/旧房翻新'],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => {
+                  if (mode === 'custom') {
+                    onUpdateConfig({
+                      freeReferenceWorkflowMode: mode,
+                      freeReferenceStylePresetId: undefined,
+                      freeReferenceStylePromptHint: undefined,
+                      renovationSourceType: undefined,
+                      renovationSpaceType: undefined,
+                      renovationStyleId: undefined,
+                    });
+                    return;
+                  }
+                  if (mode === 'renovation') {
+                    const nextSource: RenovationSourceType = state.config.renovationSourceType || 'rough-shell';
+                    const nextSpace: RenovationSpaceType = state.config.renovationSpaceType || 'living-room';
+                    const nextStyle = state.config.renovationStyleId || RENOVATION_STYLE_PRESETS[0].id;
+                    onUpdateConfig({
+                      freeReferenceWorkflowMode: 'renovation',
+                      freeReferenceStructureControl: 'strict',
+                      renovationSourceType: nextSource,
+                      renovationSpaceType: nextSpace,
+                      renovationStyleId: nextStyle,
+                      freeReferenceStylePromptHint: buildRenovationPrompt({
+                        sourceType: nextSource,
+                        spaceType: nextSpace,
+                        styleId: nextStyle,
+                        userNote: prompt,
+                      }),
+                    });
+                    return;
+                  }
+                  onUpdateConfig({
+                    freeReferenceWorkflowMode: mode,
+                    renovationSourceType: undefined,
+                    renovationSpaceType: undefined,
+                    renovationStyleId: undefined,
+                  });
+                }}
+                className={`rounded-lg px-2 py-2 text-xs font-black transition ${workflowMode === mode ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+              >
+                {label}
               </button>
             ))}
           </div>
+          {workflowMode === 'renovation' ? (
+            <div data-testid="renovation-workflow-panel" className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-white">
+                    <Hammer className="h-3.5 w-3.5" />
+                  </span>
+                  <div>
+                    <p className="text-xs font-black text-amber-950">毛坯 / 旧房实拍一键翻新</p>
+                    <p className="text-[10px] font-semibold text-amber-800">自动强锁梁柱、门窗洞口与真实透视，零提示词直出精装。</p>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-800/80">1. 实拍现状</p>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                  {RENOVATION_SOURCE_OPTIONS.map(option => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      onClick={() => onUpdateConfig({
+                        renovationSourceType: option.value,
+                        freeReferenceStructureControl: 'strict',
+                        freeReferenceStylePromptHint: buildRenovationPrompt({
+                          sourceType: option.value,
+                          spaceType: renovationSpaceType,
+                          styleId: renovationStyleId,
+                          userNote: prompt,
+                        }),
+                      })}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                        renovationSourceType === option.value
+                          ? 'border-amber-500 bg-white text-amber-950 shadow-sm'
+                          : 'border-amber-200/70 bg-white/60 text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      <span className="block text-xs font-black">{option.label}</span>
+                      <span className="mt-0.5 line-clamp-2 block text-[10px] leading-4 text-slate-500">{option.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-800/80">2. 空间功能</p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {RENOVATION_SPACE_OPTIONS.map(space => (
+                    <button
+                      key={space.value}
+                      type="button"
+                      onClick={() => onUpdateConfig({
+                        renovationSpaceType: space.value,
+                        freeReferenceStylePromptHint: buildRenovationPrompt({
+                          sourceType: renovationSourceType,
+                          spaceType: space.value,
+                          styleId: renovationStyleId,
+                          userNote: prompt,
+                        }),
+                      })}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                        renovationSpaceType === space.value
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-200 bg-white text-slate-700 hover:border-amber-400'
+                      }`}
+                    >
+                      {space.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-800/80">3. 成品翻新方案</p>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateConfig({
+                      freeReferenceResolution: 1024,
+                      apiyiImageSize: '1K',
+                      qualityMode: 'fast',
+                      freeReferenceCandidateCount: 4,
+                      batchCount: 4,
+                    })}
+                    className="rounded-md bg-white px-2 py-0.5 text-[10px] font-black text-amber-800 shadow-sm ring-1 ring-amber-200 hover:bg-amber-100"
+                  >
+                    一键设 1K 出 4 套方案
+                  </button>
+                </div>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                  {RENOVATION_STYLE_PRESETS.map(style => (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => onUpdateConfig({
+                        renovationStyleId: style.id,
+                        freeReferenceStylePromptHint: buildRenovationPrompt({
+                          sourceType: renovationSourceType,
+                          spaceType: renovationSpaceType,
+                          styleId: style.id,
+                          userNote: prompt,
+                        }),
+                      })}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                        renovationStyleId === style.id
+                          ? 'border-blue-600 bg-blue-50 text-blue-950 shadow-sm'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-blue-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-xs font-black">{style.label}</span>
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">{style.tag}</span>
+                      </div>
+                      <span className="mt-0.5 line-clamp-2 block text-[10px] leading-4 text-slate-500">{style.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : null}
           {workflowMode === 'quick-style' ? (
             <div className="flex flex-wrap gap-2" aria-label="快速风格预设">
               {freeReferenceStylePresets.map(preset => (
@@ -382,13 +591,34 @@ export function FreeReferenceImagePanel({
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="text-xs font-bold text-slate-700">分辨率</span>
-              <select value={resolution} onChange={event => onUpdateConfig({ freeReferenceResolution: Number(event.currentTarget.value) as 1024 | 1536 | 2048 })} className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-800">
-                {resolutionOptions.map(value => <option key={value} value={value}>{value}</option>)}
-              </select>
-            </label>
+          <div className="space-y-3">
+            <div data-testid="free-reference-quality-tier">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">画质与速度</span>
+                <span className="text-[10px] font-semibold text-teal-700">建议先 1K 快试，满意再升 4K</span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {resolutionTierOptions.map(option => (
+                  <button
+                    key={option.resolution}
+                    type="button"
+                    onClick={() => onUpdateConfig({
+                      freeReferenceResolution: option.resolution,
+                      apiyiImageSize: option.apiyiImageSize,
+                      qualityMode: option.qualityMode,
+                    })}
+                    className={`rounded-xl border px-2 py-2 text-center transition ${
+                      resolution === option.resolution
+                        ? 'border-blue-500 bg-blue-50 text-blue-800 shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-blue-200'
+                    }`}
+                  >
+                    <span className="block text-xs font-black">{option.label}</span>
+                    <span className="mt-0.5 block text-[10px] opacity-75">{option.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="block">
               <span className="text-xs font-bold text-slate-700">图片比例</span>
               <select value={aspectRatio} onChange={event => onUpdateConfig({ freeReferenceAspectRatio: event.currentTarget.value as GenerationConfig['freeReferenceAspectRatio'] })} className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-800">
@@ -450,6 +680,15 @@ export function FreeReferenceImagePanel({
                     disabled={state.isGenerating}
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onSendResultToStep(selectedResult.id, GenerationStep.ImagePolish)}
+                  disabled={state.isGenerating}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs font-black text-cyan-800 transition hover:bg-cyan-100 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  一键升 4K 定稿
+                </button>
                 {onSecondaryEditResult ? (
                   <ContinuousEditAction
                     resultId={selectedResult.id}
@@ -505,8 +744,8 @@ function UploadBox({ title, image, error, onUpload, onRemove }: {
           <div className="flex aspect-video items-center justify-center rounded-xl bg-slate-50"><Upload className="h-6 w-6 text-slate-300" /></div>
         )}
         <div className="mt-2 min-w-0 px-1">
-          <p className="truncate text-sm font-bold text-slate-800">{image?.name || '点击上传'}</p>
-          <p className="mt-1 text-xs text-slate-500">{image ? `${image.width || '-'} x ${image.height || '-'} px` : 'PNG / JPG / WEBP'}</p>
+          <p className="truncate text-sm font-bold text-slate-800">{image?.name || '点击上传或 Ctrl+V 粘贴截图'}</p>
+          <p className="mt-1 text-xs text-slate-500">{image ? `${image.width || '-'} x ${image.height || '-'} px` : 'PNG / JPG / WEBP · 支持剪贴板直贴'}</p>
         </div>
       </button>
       {error ? <p className="mt-2 text-xs font-semibold text-rose-600">{error}</p> : null}
@@ -546,24 +785,27 @@ function ReferenceUploadBox({ images, settings, error, onUpload, onRemove, onSet
                 </button>
               </div>
               <div className="space-y-2 p-2">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center gap-2">
                   <select value={(settings[index] || createDefaultReferenceSetting()).role} onChange={event => onSettingChange(index, { role: event.currentTarget.value as FreeReferenceRole })} className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-bold text-slate-700" aria-label={`参考图 ${index + 1} 角色`}>
                     {referenceRoleOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                   </select>
-                  <select value={(settings[index] || createDefaultReferenceSetting()).focusArea} onChange={event => onSettingChange(index, { focusArea: event.currentTarget.value as FreeReferenceFocusArea })} className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-bold text-slate-700" aria-label={`参考图 ${index + 1} 关注区域`}>
-                    <option value="full">关注全图</option><option value="center">关注中心</option><option value="foreground">关注前景</option><option value="background">关注背景</option><option value="left">关注左侧</option><option value="right">关注右侧</option><option value="custom">自定义关注</option>
-                  </select>
+                  <span className="shrink-0 rounded-md bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700">{(settings[index] || createDefaultReferenceSetting()).weight}%</span>
                 </div>
-                {(settings[index] || createDefaultReferenceSetting()).focusArea === 'custom' ? <input value={(settings[index] || createDefaultReferenceSetting()).focusDescription} onChange={event => onSettingChange(index, { focusDescription: event.currentTarget.value })} placeholder="例如：只参考木饰面和灯槽" className="w-full rounded-md border border-slate-200 px-2 py-1.5 text-[11px]" /> : null}
-                <div>
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-600"><span>参考权重</span><span>{(settings[index] || createDefaultReferenceSetting()).weight}%</span></div>
-                  <input type="range" min="0" max="100" step="5" value={(settings[index] || createDefaultReferenceSetting()).weight} onChange={event => { const weight = Number(event.currentTarget.value); onSettingChange(index, { weight, strength: weight >= 75 ? 'high' : weight <= 40 ? 'low' : 'medium' }); }} className="mt-1 w-full accent-blue-600" aria-label={`参考图 ${index + 1} 权重`} />
-                </div>
-                <p className="rounded-md bg-blue-50 px-2 py-1.5 text-[10px] font-bold text-blue-700">{buildFreeReferenceRoleSummary(settings[index] || createDefaultReferenceSetting())}</p>
-                <details className="rounded-md border border-slate-100 bg-slate-50 p-2">
-                  <summary className="cursor-pointer text-[11px] font-black text-slate-600">裁切范围（归一化）</summary>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    {(['x', 'y', 'width', 'height'] as const).map(field => <label key={field} className="text-[10px] font-bold text-slate-500">{field.toUpperCase()} {Math.round((settings[index] || createDefaultReferenceSetting()).crop[field] * 100)}%<input type="range" min="0" max="1" step="0.01" value={(settings[index] || createDefaultReferenceSetting()).crop[field]} onChange={event => onSettingChange(index, { crop: updateCrop((settings[index] || createDefaultReferenceSetting()).crop, field, Number(event.currentTarget.value)) })} className="block w-full accent-cyan-600" /></label>)}
+                <details data-testid="free-reference-item-advanced" className="rounded-md border border-slate-100 bg-slate-50 p-2">
+                  <summary className="cursor-pointer text-[11px] font-black text-slate-600">高级权重、关注区与裁切</summary>
+                  <div className="mt-2 space-y-2">
+                    <select value={(settings[index] || createDefaultReferenceSetting()).focusArea} onChange={event => onSettingChange(index, { focusArea: event.currentTarget.value as FreeReferenceFocusArea })} className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700" aria-label={`参考图 ${index + 1} 关注区域`}>
+                      <option value="full">关注全图</option><option value="center">关注中心</option><option value="foreground">关注前景</option><option value="background">关注背景</option><option value="left">关注左侧</option><option value="right">关注右侧</option><option value="custom">自定义关注</option>
+                    </select>
+                    {(settings[index] || createDefaultReferenceSetting()).focusArea === 'custom' ? <input value={(settings[index] || createDefaultReferenceSetting()).focusDescription} onChange={event => onSettingChange(index, { focusDescription: event.currentTarget.value })} placeholder="例如：只参考木饰面和灯槽" className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px]" /> : null}
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600"><span>参考权重</span><span>{(settings[index] || createDefaultReferenceSetting()).weight}%</span></div>
+                      <input type="range" min="0" max="100" step="5" value={(settings[index] || createDefaultReferenceSetting()).weight} onChange={event => { const weight = Number(event.currentTarget.value); onSettingChange(index, { weight, strength: weight >= 75 ? 'high' : weight <= 40 ? 'low' : 'medium' }); }} className="mt-1 w-full accent-blue-600" aria-label={`参考图 ${index + 1} 权重`} />
+                    </div>
+                    <p className="rounded-md bg-blue-50 px-2 py-1.5 text-[10px] font-bold text-blue-700">{buildFreeReferenceRoleSummary(settings[index] || createDefaultReferenceSetting())}</p>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      {(['x', 'y', 'width', 'height'] as const).map(field => <label key={field} className="text-[10px] font-bold text-slate-500">{field.toUpperCase()} {Math.round((settings[index] || createDefaultReferenceSetting()).crop[field] * 100)}%<input type="range" min="0" max="1" step="0.01" value={(settings[index] || createDefaultReferenceSetting()).crop[field]} onChange={event => onSettingChange(index, { crop: updateCrop((settings[index] || createDefaultReferenceSetting()).crop, field, Number(event.currentTarget.value)) })} className="block w-full accent-cyan-600" /></label>)}
+                    </div>
                   </div>
                 </details>
               </div>

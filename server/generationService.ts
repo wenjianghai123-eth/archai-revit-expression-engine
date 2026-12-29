@@ -30,7 +30,12 @@ import {
   readDesignVariantStylePresetName,
   type StylePreset,
 } from '../src/constants/designVariantStylePresets';
-import { isImagePolishMaterializationMode, resolveImagePolishPrompts } from './prompts/imagePolishPrompt';
+import {
+  isImagePolishMaterializationMode,
+  normalizeImagePolishAspectRatio,
+  resolveImagePolishPrompts,
+  resolveImagePolishTargetDimensions,
+} from './prompts/imagePolishPrompt';
 import {
   adjustCredits,
   claimGenerationJob,
@@ -489,6 +494,7 @@ async function processGenerationJob(job: GenerationJob, workerId: string): Promi
             addPlants: job.config.addPlants,
             plantLevel: job.config.plantLevel,
             preserveStrictness: job.config.preserveStrictness,
+            aspectRatio: job.config.aspectRatio,
           })
         : null;
 
@@ -682,6 +688,7 @@ async function processGenerationJob(job: GenerationJob, workerId: string): Promi
                 addPlants: imagePolishPromptConfig.options.addPlants,
                 plantLevel: imagePolishPromptConfig.options.plantLevel,
                 preserveStrictness: imagePolishPromptConfig.options.preserveStrictness,
+                aspectRatio: normalizeImagePolishAspectRatio(job.config.aspectRatio),
                 enhanceMaterials: isImagePolishMaterializationMode(imagePolishPromptConfig.mode),
                 promptMode: isImagePolishMaterializationMode(imagePolishPromptConfig.mode) ? 'materialization' : imagePolishPromptConfig.mode === 'standard' ? 'standard_polish' : 'conservative_polish',
                 compiledPrompt: imagePolishPromptConfig.prompt,
@@ -734,6 +741,9 @@ async function processGenerationJob(job: GenerationJob, workerId: string): Promi
                 modelViewBatchId: typeof job.config.modelViewBatchId === 'string' ? job.config.modelViewBatchId : undefined,
                 modelViewBatchIndex: typeof job.config.modelViewBatchIndex === 'number' ? job.config.modelViewBatchIndex : undefined,
                 modelViewBatchCount: typeof job.config.modelViewBatchCount === 'number' ? job.config.modelViewBatchCount : undefined,
+                modelStyleAnchorAssetId: typeof job.config.modelStyleAnchorAssetId === 'string' ? job.config.modelStyleAnchorAssetId : undefined,
+                modelStyleAnchorLabel: typeof job.config.modelStyleAnchorLabel === 'string' ? job.config.modelStyleAnchorLabel : undefined,
+                modelConsistencyLock: job.config.modelConsistencyLock === true,
               }
           : job.mode === 'panorama-roam-render'
             ? {
@@ -742,6 +752,9 @@ async function processGenerationJob(job: GenerationJob, workerId: string): Promi
                 mode: 'panorama-roam-render',
                 panoramaAssetId: typeof job.config.panoramaAssetId === 'string' ? job.config.panoramaAssetId : job.inputAssetIds[0],
                 sourceModelAssetId: typeof job.config.sourceModelAssetId === 'string' ? job.config.sourceModelAssetId : undefined,
+                modelStyleAnchorAssetId: typeof job.config.modelStyleAnchorAssetId === 'string' ? job.config.modelStyleAnchorAssetId : undefined,
+                modelStyleAnchorLabel: typeof job.config.modelStyleAnchorLabel === 'string' ? job.config.modelStyleAnchorLabel : undefined,
+                modelConsistencyLock: job.config.modelConsistencyLock === true,
                 inputSource: 'panorama-capture',
               }
           : isObjectInsert
@@ -1124,6 +1137,10 @@ async function buildGenerateInputFromJob(job: GenerationJob): Promise<{
         legacyMaskAssetId: placementMaskAssetId || job.inputAssetIds[objectInsertNeedsObject && objectInsertNeedsPreview ? 3 : 2],
       })
     : [];
+  const modelStyleAnchorAssetId = job.mode === 'model-render'
+    ? readConfigStringValue(job.config.modelStyleAnchorAssetId)
+    : undefined;
+  const isModelStyleAnchorMode = Boolean(modelStyleAnchorAssetId);
   const assetIds = isObjectInsertPreviewFusionMode
     ? [
         readConfigStringValue(job.config.sourceImageAssetId) || objectInsertConfig.sourceImageAssetId || job.inputAssetIds[0],
@@ -1133,6 +1150,11 @@ async function buildGenerateInputFromJob(job: GenerationJob): Promise<{
       ].filter(isNonEmptyString)
     : isObjectInsertMode
     ? objectInsertOrderedAssetIds
+    : isModelStyleAnchorMode
+    ? Array.from(new Set([
+        readConfigStringValue(job.config.sourceImageAssetId) || readConfigStringValue(job.config.snapshotAssetId) || job.inputAssetIds[0],
+        modelStyleAnchorAssetId,
+      ].filter(isNonEmptyString)))
     : isPanoramaReferenceMode
     ? Array.from(new Set([
         ...job.inputAssetIds,
@@ -1187,6 +1209,7 @@ async function buildGenerateInputFromJob(job: GenerationJob): Promise<{
   const objectReferenceImageDataUrl = isObjectInsertMode && objectInsertNeedsObject ? objectInputDataUrls[0] : undefined;
   const materialImageDataUrl = isObjectInsertMode
     ? objectReferenceImageDataUrl
+    : isModelStyleAnchorMode ? undefined
     : isFloorPlanMaterialMappingMode ? undefined
     : isImagePolishMode ? undefined
     : isFreeReferenceImageMode ? undefined
@@ -1196,6 +1219,8 @@ async function buildGenerateInputFromJob(job: GenerationJob): Promise<{
     ? additionalImageDataUrls
     : isObjectInsertMode
     ? objectInputDataUrls.slice(objectReferenceImageDataUrl ? 1 : 0)
+    : isModelStyleAnchorMode
+    ? additionalImageDataUrls.slice(0, 1)
     : isFloorPlanMaterialMappingMode
     ? []
     : isImagePolishMode
@@ -1293,6 +1318,7 @@ async function buildGenerateInputFromJob(job: GenerationJob): Promise<{
       addPlants: job.config.addPlants,
       plantLevel: job.config.plantLevel,
       preserveStrictness: job.config.preserveStrictness,
+      aspectRatio: job.config.aspectRatio,
     });
     const enhanceMaterials = isImagePolishMaterializationMode(imagePolishPromptConfig.mode);
     const jobOptions = {
@@ -1452,6 +1478,18 @@ async function resolveTargetDimensions(
   config: Record<string, unknown>,
   inputImageDataUrl: string,
 ): Promise<{ targetWidth?: number; targetHeight?: number; targetAspectRatio?: string }> {
+  if (config.generationStep === 'image_polish' || config.step === 'image_polish' || config.featureKey === 'image_polish') {
+    try {
+      const sourceSize = await getImageSizeFromDataUrl(inputImageDataUrl);
+      const target = resolveImagePolishTargetDimensions(sourceSize.width, sourceSize.height, config.aspectRatio);
+      return target;
+    } catch (error) {
+      console.warn('Unable to infer image polish source dimensions; using validated request dimensions.', {
+        error: error instanceof Error ? error.message : 'unknown error',
+      });
+    }
+  }
+
   const configWidth = isValidTargetDimension(config.targetWidth) ? config.targetWidth : undefined;
   const configHeight = isValidTargetDimension(config.targetHeight) ? config.targetHeight : undefined;
   if (configWidth && configHeight) {
@@ -3222,6 +3260,7 @@ function buildProviderPromptForJob(job: GenerationJob, qualityMode: QualityMode 
       addPlants: job.config.addPlants,
       plantLevel: job.config.plantLevel,
       preserveStrictness: job.config.preserveStrictness,
+      aspectRatio: job.config.aspectRatio,
     }).prompt;
   }
 

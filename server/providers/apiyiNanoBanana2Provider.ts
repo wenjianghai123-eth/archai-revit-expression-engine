@@ -287,6 +287,13 @@ export function collectApiYiImageSources(input: GenerateImageInput): string[] {
     ].filter(Boolean);
   }
 
+  if (input.mode === 'model-render' && (input.referenceImageDataUrls?.length || 0) > 0) {
+    return [
+      input.inputImageDataUrl,
+      ...(input.referenceImageDataUrls || []).slice(0, 1),
+    ].filter(Boolean);
+  }
+
   if (isFreeReferenceImage(input)) {
     return [
       input.inputImageDataUrl,
@@ -357,19 +364,40 @@ function buildApiYiPrompt(input: GenerateImageInput): string {
 
   if (isPanoramaGeneration(input)) {
     const referenceCount = input.referenceImageDataUrls?.length || 0;
+    const hasMasterAnchor = Boolean(
+      input.config.modelStyleAnchorAssetId
+      && input.config.modelConsistencyLock !== false
+      && referenceCount > 0,
+    );
     return [
       'Task type: panorama-generation.',
       'Image 1 is the source 2:1 equirectangular 360 panorama. It must remain the geometric and camera authority.',
-      referenceCount > 0
-        ? `Images 2 to ${referenceCount + 1} are optional visual references for material, lighting, style, color, or design details. They must not override the source panorama geometry.`
-        : 'No optional reference images are provided.',
+      hasMasterAnchor
+        ? 'Image 2 is the Master Visual Anchor rendering from a perspective view of the EXACT SAME architectural project. Strictly unify flooring, wall finishes, wood grain, stone, glazing, ceiling materials, lighting color temperature, and rendering atmosphere across the entire 360 panorama with Image 2 while strictly preserving Image 1 equirectangular geometry.'
+        : referenceCount > 0
+          ? `Images 2 to ${referenceCount + 1} are optional visual references for material, lighting, style, color, or design details. They must not override the source panorama geometry.`
+          : 'No optional reference images are provided.',
+      hasMasterAnchor && referenceCount > 1
+        ? `Images 3 to ${referenceCount + 1} are additional material/detail references that supplement Image 2 without overriding Image 1 geometry.`
+        : '',
       'Generate one final equirectangular 360 panorama image.',
       'The output must be a seamless 2:1 panorama suitable for a 360 panorama viewer.',
       'Preserve full 360 continuity, horizon alignment, camera position, perspective, room/building layout, openings, structural geometry, and main object positions.',
       'Do not output a normal perspective render, collage, split-screen, cropped view, fisheye circle, UI, border, watermark, or 16:9 image.',
       'Keep the exact panorama canvas intent: 2:1 width-to-height ratio, continuous left/right seam, and no black bars.',
       input.prompt,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
+  }
+
+  if (input.mode === 'model-render' && (input.referenceImageDataUrls?.length || 0) > 0) {
+    return [
+      'Task type: multi-view consistent architectural model rendering.',
+      'Image 1 is the target 3D white-model perspective view. Strictly preserve Image 1 camera angle, framing, perspective lines, architectural massing, openings, ceiling/floor geometry, and spatial proportions.',
+      'Image 2 is the Master Visual Anchor rendering from another viewpoint of the EXACT SAME architectural project.',
+      'Strictly match Image 2 material palette (flooring, wall cladding, wood grain, stone, glazing, metal trim), lighting color temperature, sky/atmosphere, color grading, and photorealistic rendering style while adapting accurately to Image 1 geometry and viewpoint.',
+      'Generate one coherent final architectural rendering for Image 1 only. Do not create a collage, split-screen, watermark, or copy Image 2 camera layout.',
+      input.prompt,
+    ].filter(Boolean).join('\n');
   }
 
   if (isFreeReferenceImage(input)) {

@@ -137,6 +137,46 @@ describe('PanoramaQuickRenderPanel', () => {
       apiyiAspectRatio: '2:1',
     }));
   });
+
+  it('shows the unified 3D studio mode switcher and inherited master visual anchor controls', async () => {
+    const onSwitchToPerspective = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <PanoramaQuickRenderPanel
+          state={createState()}
+          config={{
+            ...DEFAULT_CONFIGS[GenerationStep.PanoramaQuickRender],
+            sourceModelAssetId: 'model-99',
+            modelStyleAnchorAssetId: 'asset-anchor-99',
+            modelStyleAnchorUrl: '/uploads/anchor-99.png',
+            modelStyleAnchorLabel: '客厅主视角定调图',
+            modelConsistencyLock: true,
+          }}
+          projectId="project-1"
+          onUpdateConfig={() => undefined}
+          onUpdateInputImage={() => undefined}
+          onGenerate={() => undefined}
+          onSwitchToPerspective={onSwitchToPerspective}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="studio-3d-mode-switcher"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="panorama-style-anchor-card"]')?.textContent).toContain('已继承白模主视觉锚点');
+    expect(container.textContent).toContain('客厅主视角定调图');
+
+    const perspectiveBtn = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.includes('透视机位（白模四视角）'));
+    expect(perspectiveBtn).toBeTruthy();
+    act(() => {
+      perspectiveBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onSwitchToPerspective).toHaveBeenCalledWith(expect.objectContaining({
+      sourceModelAssetId: 'model-99',
+      modelStyleAnchorAssetId: 'asset-anchor-99',
+      modelConsistencyLock: true,
+    }));
+  });
 });
 
 function createState(): StepState {

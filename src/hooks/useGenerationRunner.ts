@@ -28,7 +28,14 @@ import {
   readDesignVariantCount,
   readDesignVariantStylePresetName,
 } from '../constants/designVariantStylePresets';
-import { isImagePolishMaterializationMode, resolveImagePolishControls, resolveImagePolishMode, resolveImagePolishOptions } from '../constants/imagePolishPrompt';
+import {
+  isImagePolishMaterializationMode,
+  normalizeImagePolishAspectRatio,
+  resolveImagePolishControls,
+  resolveImagePolishMode,
+  resolveImagePolishOptions,
+  resolveImagePolishTargetDimensions,
+} from '../constants/imagePolishPrompt';
 import { resolveMaterialReplacementMode, validateMaterialReplacePreviewInput } from '../utils/materialReplaceReadiness';
 import {
   resolveReplacementStrategy,
@@ -402,7 +409,7 @@ export function useGenerationRunner({
         const promptForRequest = buildPromptForGeneration(currentStep, stateAtStart.config.prompt, stateAtStart);
         const userSupplementPrompt = readSupplementalPromptForGeneration(currentStep, stateAtStart.config);
         const configForRequest = buildConfigForGeneration(currentStep, stateAtStart.config);
-        const targetSizeConfig = buildTargetSizeConfig(stateAtStart.inputImage, currentStep);
+        const targetSizeConfig = buildTargetSizeConfig(stateAtStart.inputImage, currentStep, stateAtStart.config);
         const isPanoramaQuickRender = currentStep === GenerationStep.PanoramaQuickRender;
         const isObjectInsert = currentStep === GenerationStep.ObjectInsert;
         const isObjectInsertPreviewFusion = isObjectInsert;
@@ -411,6 +418,7 @@ export function useGenerationRunner({
         const imagePolishMode = resolveImagePolishMode(stateAtStart.config.imagePolishMode, stateAtStart.config.enhanceMaterials === true);
         const imagePolishControls = resolveImagePolishControls(stateAtStart.config.imagePolishControls, imagePolishMode);
         const imagePolishOptions = resolveImagePolishOptions(stateAtStart.config);
+        const imagePolishAspectRatio = normalizeImagePolishAspectRatio(stateAtStart.config.aspectRatio);
         const imagePolishEnhanceMaterials = isImagePolish && isImagePolishMaterializationMode(imagePolishMode);
         const imagePolishPromptMode = imagePolishEnhanceMaterials ? 'materialization' : imagePolishMode === 'standard' ? 'standard_polish' : 'conservative_polish';
         const isPlanColorize = currentStep === GenerationStep.PlanColorize;
@@ -611,10 +619,19 @@ export function useGenerationRunner({
           protectionMaskAssetId = protectionMaskAsset.id;
           inputAssetIds = Array.from(new Set([...inputAssetIds, protectionMaskAsset.id]));
         }
+        const panoramaAnchorAssetId = isPanoramaQuickRender && stateAtStart.config.modelConsistencyLock !== false
+          ? stateAtStart.config.modelStyleAnchorAssetId?.trim()
+          : undefined;
+        const effectivePanoramaReferenceAssetIds = isPanoramaQuickRender
+          ? Array.from(new Set([
+              ...(panoramaAnchorAssetId && panoramaAnchorAssetId !== stateAtStart.inputImage?.assetId ? [panoramaAnchorAssetId] : []),
+              ...panoramaReferenceAssetIds.filter(assetId => assetId !== stateAtStart.inputImage?.assetId),
+            ])).slice(0, 6)
+          : panoramaReferenceAssetIds;
         if (isPanoramaQuickRender) {
           inputAssetIds = [
             stateAtStart.inputImage.assetId,
-            ...panoramaReferenceAssetIds.filter(assetId => assetId !== stateAtStart.inputImage?.assetId),
+            ...effectivePanoramaReferenceAssetIds,
           ];
         }
         if (isObjectInsert) {
@@ -645,6 +662,15 @@ export function useGenerationRunner({
                       objectInsertNeedsMask ? placementMaskAssetId : undefined,
                     ].filter((assetId): assetId is string => Boolean(assetId))),
               ];
+        }
+        if (currentStep === GenerationStep.ModelSnapshotRender) {
+          const anchorAssetId = stateAtStart.config.modelConsistencyLock !== false
+            ? stateAtStart.config.modelStyleAnchorAssetId?.trim()
+            : undefined;
+          inputAssetIds = [
+            stateAtStart.inputImage.assetId,
+            ...(anchorAssetId && anchorAssetId !== stateAtStart.inputImage.assetId ? [anchorAssetId] : []),
+          ];
         }
         if (isFreeReferenceImage) {
           inputAssetIds = [
@@ -889,11 +915,26 @@ export function useGenerationRunner({
             sourceModelAssetId: stateAtStart.config.sourceModelAssetId,
             sourceImageAssetId: stateAtStart.inputImage.assetId,
             snapshotAssetId: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.inputImage.assetId : undefined,
+            modelViewBookmarkId: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelViewBookmarkId : undefined,
+            modelViewBookmarkName: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelViewBookmarkName : undefined,
+            modelCameraPreset: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelCameraPreset : undefined,
+            modelViewBatchId: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelViewBatchId : undefined,
+            modelViewBatchIndex: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelViewBatchIndex : undefined,
+            modelViewBatchCount: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.modelViewBatchCount : undefined,
+            modelStyleAnchorAssetId: (currentStep === GenerationStep.ModelSnapshotRender || isPanoramaQuickRender) && stateAtStart.config.modelConsistencyLock !== false
+              ? stateAtStart.config.modelStyleAnchorAssetId
+              : undefined,
+            modelStyleAnchorLabel: (currentStep === GenerationStep.ModelSnapshotRender || isPanoramaQuickRender) && stateAtStart.config.modelConsistencyLock !== false
+              ? stateAtStart.config.modelStyleAnchorLabel
+              : undefined,
+            modelConsistencyLock: (currentStep === GenerationStep.ModelSnapshotRender || isPanoramaQuickRender) && Boolean(stateAtStart.config.modelStyleAnchorAssetId) && stateAtStart.config.modelConsistencyLock !== false
+              ? true
+              : undefined,
             panoramaAssetId: currentStep === GenerationStep.PanoramaQuickRender ? stateAtStart.inputImage.assetId : undefined,
             panoramaSourceAssetId: isPanoramaQuickRender ? stateAtStart.inputImage.assetId : undefined,
-            panoramaReferenceAssetIds: isPanoramaQuickRender ? panoramaReferenceAssetIds : undefined,
+            panoramaReferenceAssetIds: isPanoramaQuickRender ? effectivePanoramaReferenceAssetIds : undefined,
             panoramaReferenceTypes: isPanoramaQuickRender ? stateAtStart.config.panoramaReferenceTypes : undefined,
-            panoramaReferenceMode: isPanoramaQuickRender && panoramaReferenceAssetIds.length > 0 ? 'reference_guided' : undefined,
+            panoramaReferenceMode: isPanoramaQuickRender && effectivePanoramaReferenceAssetIds.length > 0 ? 'reference_guided' : undefined,
             panoramaReferenceStrength: isPanoramaQuickRender ? stateAtStart.config.panoramaReferenceStrength || 'medium' : undefined,
             taskType: isPanoramaQuickRender ? 'panorama-generation' : undefined,
             panoramaTaskType: isPanoramaQuickRender ? 'panorama-generation' : undefined,
@@ -935,7 +976,10 @@ export function useGenerationRunner({
             freeReferenceWorkflowMode: isFreeReferenceImage ? stateAtStart.config.freeReferenceWorkflowMode || 'custom' : undefined,
             freeReferenceStylePresetId: isFreeReferenceImage ? stateAtStart.config.freeReferenceStylePresetId : undefined,
             freeReferenceStylePromptHint: isFreeReferenceImage ? stateAtStart.config.freeReferenceStylePromptHint : undefined,
-            aspectRatio: isFreeReferenceImage ? freeReferenceTargetSizeConfig.targetAspectRatio : isImagePolish ? stateAtStart.config.aspectRatio || targetSizeConfig.targetAspectRatio : isPanoramaQuickRender ? '2:1' : currentStep === GenerationStep.ModelSnapshotRender ? targetSizeConfig.targetAspectRatio : '16:9',
+            renovationSourceType: isFreeReferenceImage && stateAtStart.config.freeReferenceWorkflowMode === 'renovation' ? stateAtStart.config.renovationSourceType : undefined,
+            renovationSpaceType: isFreeReferenceImage && stateAtStart.config.freeReferenceWorkflowMode === 'renovation' ? stateAtStart.config.renovationSpaceType : undefined,
+            renovationStyleId: isFreeReferenceImage && stateAtStart.config.freeReferenceWorkflowMode === 'renovation' ? stateAtStart.config.renovationStyleId : undefined,
+            aspectRatio: isFreeReferenceImage ? freeReferenceTargetSizeConfig.targetAspectRatio : isImagePolish ? imagePolishAspectRatio : isPanoramaQuickRender ? '2:1' : currentStep === GenerationStep.ModelSnapshotRender ? targetSizeConfig.targetAspectRatio : '16:9',
             apiyiAspectRatio: isFreeReferenceImage ? freeReferenceTargetSizeConfig.targetAspectRatio : isImagePolish ? undefined : isPanoramaQuickRender ? '2:1' : currentStep === GenerationStep.ModelSnapshotRender ? undefined : '16:9',
             inputSource: currentStep === GenerationStep.ModelSnapshotRender ? stateAtStart.config.inputSource : currentStep === GenerationStep.PanoramaQuickRender ? stateAtStart.config.inputSource || 'panorama-capture' : undefined,
             modelSnapshotMetadata: stateAtStart.config.modelSnapshotMetadata,
@@ -950,7 +994,7 @@ export function useGenerationRunner({
             negativePrompt: isImagePolish ? '' : stateAtStart.config.negativePrompt,
             preserveColor: isImagePolish ? imagePolishControls.colorPreservation !== 'off' : stateAtStart.config.preserveColor,
             preserveMaterialAppearance: isImagePolish ? imagePolishMode === 'conservative' : stateAtStart.config.preserveMaterialAppearance,
-            keepOriginalAspectRatio: isImagePolish ? true : stateAtStart.config.keepOriginalAspectRatio,
+            keepOriginalAspectRatio: isImagePolish ? imagePolishAspectRatio === 'source' : stateAtStart.config.keepOriginalAspectRatio,
             targetCount: isImagePolish ? 1 : stateAtStart.config.targetCount,
             panoramaChangeStrength: stateAtStart.config.panoramaChangeStrength,
             panoramaQuality: stateAtStart.config.panoramaQuality,
@@ -1152,6 +1196,8 @@ export function useGenerationRunner({
                     ? readMetadataString(result.metadata, 'variantName') || `三维彩平方案 ${index + 1}`
                   : currentStep === GenerationStep.PlanColorize
                     ? readMetadataString(result.metadata, 'selectedStyleName') || `彩平 ${index + 1}`
+                  : currentStep === GenerationStep.ModelSnapshotRender
+                    ? readMetadataString(result.metadata, 'modelViewBookmarkName') || stateAtStart.config.modelViewBookmarkName || `视角渲染 ${index + 1}`
                     : undefined,
                 variantStyle: currentStep === GenerationStep.DesignVariants ? readVariantStyle(readMetadataString(result.metadata, 'variantStyle') || resolveVariantStyles(stateAtStart.config)[index]) : undefined,
                 variantStyleLabel: currentStep === GenerationStep.DesignVariants
@@ -1222,34 +1268,48 @@ export function useGenerationRunner({
           }
           await refreshProjectGenerationRecords(activeProjectId);
 
-          setStepStates(prev => ({
-            ...prev,
-            [currentStep]: {
-              ...prev[currentStep],
-              outputImage: selectedResult?.imageUrl || prev[currentStep].outputImage,
-              generationResults,
-              selectedGenerationResultId: selectedResult?.id || prev[currentStep].selectedGenerationResultId,
-              isGenerating: false,
-              generationStatus: 'success',
-              generationError: null,
-              generationWarnings: [
-                ...(autoProjectNotice ? [autoProjectNotice] : []),
-                ...providerWarnings,
-                ...(record?.storageWarning ? [record.storageWarning] : []),
-                ...(selectedResult ? [] : ['生成已完成，但暂未获取到结果图，请稍后在项目记录中查看。']),
-              ],
-              generationProvider: providerName,
-              generationResultId: latestJob.id,
-              generationCreatedAt: latestJob.finishedAt || latestJob.updatedAt,
-              generationJobStatus: 'succeeded',
-              generationJobDiagnostics: latestJob.diagnostics || null,
-              generationProgress: 100,
-              generationLogs: [...prev[currentStep].generationLogs, 'succeeded: 生成结果已保存到项目记录。'].slice(-8),
-              viewMode: currentStep === GenerationStep.MaterialReplace ? 'overlay' : 'after',
-            },
-          }));
+          const activeModelBatchId = currentStep === GenerationStep.ModelSnapshotRender
+            ? stateAtStart.config.modelViewBatchId
+            : undefined;
+          setStepStates(prev => {
+            const currentPrev = prev[currentStep];
+            const mergedModelBatchResults = activeModelBatchId
+              ? [
+                  ...currentPrev.generationResults
+                    .filter(item => readMetadataString(item.metadata, 'modelViewBatchId') === activeModelBatchId)
+                    .map(item => ({ ...item, isSelected: false })),
+                  ...generationResults,
+                ]
+              : generationResults;
+            return {
+              ...prev,
+              [currentStep]: {
+                ...currentPrev,
+                outputImage: selectedResult?.imageUrl || currentPrev.outputImage,
+                generationResults: mergedModelBatchResults,
+                selectedGenerationResultId: selectedResult?.id || currentPrev.selectedGenerationResultId,
+                isGenerating: false,
+                generationStatus: 'success',
+                generationError: null,
+                generationWarnings: [
+                  ...(autoProjectNotice ? [autoProjectNotice] : []),
+                  ...providerWarnings,
+                  ...(record?.storageWarning ? [record.storageWarning] : []),
+                  ...(selectedResult ? [] : ['生成已完成，但暂未获取到结果图，请稍后在项目记录中查看。']),
+                ],
+                generationProvider: providerName,
+                generationResultId: latestJob.id,
+                generationCreatedAt: latestJob.finishedAt || latestJob.updatedAt,
+                generationJobStatus: 'succeeded',
+                generationJobDiagnostics: latestJob.diagnostics || null,
+                generationProgress: 100,
+                generationLogs: [...currentPrev.generationLogs, 'succeeded: 生成结果已保存到项目记录。'].slice(-8),
+                viewMode: currentStep === GenerationStep.MaterialReplace ? 'overlay' : 'after',
+              },
+            };
+          });
           await onGenerationCompleted?.(latestJob.id);
-          return;
+          return selectedResult || null;
         }
 
         const readableJobError = normalizedJob.errorMessage || formatGenerationJobError(latestJob);
@@ -2312,11 +2372,30 @@ function buildObjectInsertInputOrder(
   });
 }
 
-function buildTargetSizeConfig(image: UploadedImage, step: GenerationStep): Pick<GenerationConfig, 'sourceImageWidth' | 'sourceImageHeight' | 'targetWidth' | 'targetHeight' | 'targetAspectRatio'> {
+function buildTargetSizeConfig(
+  image: UploadedImage,
+  step: GenerationStep,
+  config: GenerationConfig,
+): Pick<GenerationConfig, 'sourceImageWidth' | 'sourceImageHeight' | 'targetWidth' | 'targetHeight' | 'targetAspectRatio'> {
   if (!image.width || !image.height) {
+    if (step === GenerationStep.ImagePolish) {
+      const requestedAspectRatio = normalizeImagePolishAspectRatio(config.aspectRatio);
+      return requestedAspectRatio === 'source' ? {} : { targetAspectRatio: requestedAspectRatio };
+    }
     return isStandardImageOutputStep(step)
       ? { targetWidth: 2048, targetHeight: 1152, targetAspectRatio: '16:9' }
       : {};
+  }
+
+  if (step === GenerationStep.ImagePolish) {
+    const target = resolveImagePolishTargetDimensions(image.width, image.height, config.aspectRatio);
+    return {
+      sourceImageWidth: image.width,
+      sourceImageHeight: image.height,
+      targetWidth: target.targetWidth,
+      targetHeight: target.targetHeight,
+      targetAspectRatio: target.targetAspectRatio,
+    };
   }
 
   if (isStandardImageOutputStep(step)) {
@@ -2381,6 +2460,7 @@ function buildConfigForGeneration(step: GenerationStep, config: GenerationConfig
     const imagePolishMode = resolveImagePolishMode(config.imagePolishMode, config.enhanceMaterials === true);
     const imagePolishControls = resolveImagePolishControls(config.imagePolishControls, imagePolishMode);
     const imagePolishOptions = resolveImagePolishOptions(config);
+    const imagePolishAspectRatio = normalizeImagePolishAspectRatio(config.aspectRatio);
     const enhanceMaterials = isImagePolishMaterializationMode(imagePolishMode);
     return {
       ...config,
@@ -2409,7 +2489,8 @@ function buildConfigForGeneration(step: GenerationStep, config: GenerationConfig
       preserveColor: imagePolishControls.colorPreservation !== 'off',
       preserveMaterialAppearance: imagePolishMode === 'conservative',
       preserveGeometry: true,
-      keepOriginalAspectRatio: true,
+      aspectRatio: imagePolishAspectRatio,
+      keepOriginalAspectRatio: imagePolishAspectRatio === 'source',
       materialTextureAssetIds: [],
       materialReferenceAssetIds: [],
       furnitureReferenceAssetIds: [],

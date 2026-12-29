@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -7,6 +7,7 @@ import React, { Suspense, lazy, useState, useCallback, useEffect } from 'react';
 import { Sidebar, Stepper } from './components/Navigation';
 import { HistoryView } from './components/HistoryView';
 import { SettingsModal } from './components/SettingsModal';
+import { ContinuousEditLauncherModal } from './components/ContinuousEditLauncherModal';
 import { LoginPage } from './components/LoginPage';
 import { CreativeHome } from './components/CreativeHome';
 import { ProjectList } from './components/ProjectList';
@@ -15,6 +16,7 @@ import {
   GenerationStep,
   GenerationHistoryItem,
   GenerationResultOption,
+  Model3DStudioHandoff,
   ResultSendTargetStep,
   StepState,
   UploadedImage,
@@ -97,6 +99,8 @@ export default function App() {
     resetWorkflow,
   } = useGenerationWorkflow(() => setActiveTab('generate'));
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isContinuousEditLauncherOpen, setIsContinuousEditLauncherOpen] = useState(false);
+  const [sidebarPreference, setSidebarPreference] = useState<'auto' | 'expanded' | 'collapsed'>('auto');
   const [historyItems, setHistoryItems] = useState<GenerationHistoryItem[]>(() => listGenerationRecords());
   const [promptTemplates, setPromptTemplates] = useState(() => [] as ReturnType<typeof promptTemplateRecordToTemplate>[]);
   const [queuedSecondaryGenerationId, setQueuedSecondaryGenerationId] = useState<string | null>(null);
@@ -788,10 +792,81 @@ export default function App() {
     }
   }, [creditBalance, currentStep, refreshCreditBalance, selectedProjectId, stepStates]);
 
-  const handleStartCreate = useCallback((step: GenerationStep = GenerationStep.FloorplanTo3D) => {
+  const handleStartCreate = useCallback((step: GenerationStep = GenerationStep.ModelSnapshotRender) => {
     setActiveScenarioId(null);
+    setEditSessionDetail(null);
+    window.localStorage.removeItem(activeEditSessionStorageKey);
     startCreate(setCurrentStep, step);
   }, [setCurrentStep, startCreate]);
+
+  const handleSelectWorkspaceStep = useCallback((step: GenerationStep) => {
+    setEditSessionDetail(null);
+    window.localStorage.removeItem(activeEditSessionStorageKey);
+    setCurrentStep(step);
+  }, [setCurrentStep]);
+
+  const handleSwitch3DStudioMode = useCallback((
+    target: 'perspective' | 'panorama',
+    handoff: Model3DStudioHandoff,
+  ) => {
+    const targetStep = target === 'panorama'
+      ? GenerationStep.PanoramaQuickRender
+      : GenerationStep.ModelSnapshotRender;
+    setEditSessionDetail(null);
+    window.localStorage.removeItem(activeEditSessionStorageKey);
+    setStepStates(prev => {
+      const existing = prev[targetStep];
+      return {
+        ...prev,
+        [targetStep]: {
+          ...existing,
+          config: {
+            ...existing.config,
+            ...(handoff.sourceModelAssetId ? { sourceModelAssetId: handoff.sourceModelAssetId } : {}),
+            ...(handoff.modelStyleAnchorAssetId !== undefined ? { modelStyleAnchorAssetId: handoff.modelStyleAnchorAssetId } : {}),
+            ...(handoff.modelStyleAnchorUrl !== undefined ? { modelStyleAnchorUrl: handoff.modelStyleAnchorUrl } : {}),
+            ...(handoff.modelStyleAnchorLabel !== undefined ? { modelStyleAnchorLabel: handoff.modelStyleAnchorLabel } : {}),
+            ...(handoff.modelConsistencyLock !== undefined ? { modelConsistencyLock: handoff.modelConsistencyLock } : {}),
+            ...(handoff.renderStyle ? { renderStyle: handoff.renderStyle } : {}),
+            ...(handoff.atmosphere ? { atmosphere: handoff.atmosphere } : {}),
+            ...(handoff.lighting ? { lighting: handoff.lighting } : {}),
+            ...(handoff.customPrompt !== undefined && handoff.customPrompt.trim() ? { customPrompt: handoff.customPrompt } : {}),
+          },
+        },
+      };
+    });
+    setCurrentStep(targetStep);
+    setActiveTab('generate');
+  }, [setActiveTab, setCurrentStep, setStepStates]);
+
+  const isSidebarCollapsed = sidebarPreference === 'auto'
+    ? activeTab === 'generate'
+    : sidebarPreference === 'collapsed';
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarPreference(prev => {
+      const currentlyCollapsed = prev === 'auto' ? activeTab === 'generate' : prev === 'collapsed';
+      return currentlyCollapsed ? 'expanded' : 'collapsed';
+    });
+  }, [activeTab]);
+
+  const activeStepState = stepStates[currentStep];
+  const currentCanvasImage: UploadedImage | null = activeStepState?.outputImage
+    ? {
+        id: activeStepState.generationResultId || `canvas-output-${currentStep}`,
+        name: '当前生成结果.png',
+        type: 'image/png',
+        size: 0,
+        dataUrl: activeStepState.outputImage,
+        url: activeStepState.outputImage.startsWith('data:') ? undefined : activeStepState.outputImage,
+        assetId: getOriginalResultAssetId(
+          activeStepState.generationResults.find(item => item.id === activeStepState.selectedGenerationResultId)
+            || activeStepState.generationResults[0]
+            || null,
+        ) || undefined,
+      }
+    : (activeStepState?.inputImage || null);
+  const currentCanvasLabel = activeStepState?.outputImage ? '当前生成结果' : (activeStepState?.inputImage?.name || '当前画布图片');
 
   const handleEnterHomeFromLanding = useCallback(() => {
     setActiveScenarioId(null);
@@ -891,6 +966,8 @@ export default function App() {
         creditBalance={creditBalance}
         creditError={creditError}
         onSignOut={() => { void handleSignOut(); }}
+        collapsed={isSidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
       />
 
       {/* Main Content Area */}
@@ -909,6 +986,7 @@ export default function App() {
                 historyItems={historyItems}
                 onStartCreate={handleStartCreate}
                 onStartScenario={handleStartScenario}
+                onOpenContinuousEdit={() => setIsContinuousEditLauncherOpen(true)}
                 onOpenTemplates={() => setActiveTab('templates')}
                 onOpenAssets={() => setActiveTab('assets')}
                 onOpenHistory={() => setActiveTab('history')}
@@ -957,8 +1035,10 @@ export default function App() {
             >
               <Stepper
                 currentStep={currentStep}
-                onStepChange={setCurrentStep}
+                onStepChange={handleSelectWorkspaceStep}
                 creditBalance={creditBalance?.balance ?? null}
+                onOpenContinuousEdit={() => setIsContinuousEditLauncherOpen(true)}
+                isContinuousEditActive={Boolean(editSessionDetail)}
               />
               {getScenarioWorkflow(activeScenarioId) ? (
                 <ScenarioWorkflowBanner scenarioId={activeScenarioId as string} onClose={() => setActiveScenarioId(null)} />
@@ -998,6 +1078,7 @@ export default function App() {
                         onNextStep={handleNextStep}
                         onReset={handleResetConfig}
                         onHistoryRecord={record => setHistoryItems(items => [record, ...items.filter(item => item.id !== record.id)])}
+                        onSwitch3DStudioMode={handleSwitch3DStudioMode}
                         backendProvider={backendHealth.data?.provider || null}
                         isCreditsInsufficient={isCreditsInsufficient}
                         providerUnavailableReason={providerUnavailableReason}
@@ -1071,11 +1152,18 @@ export default function App() {
         isOpen={isSettingsOpen}
         backendHealth={backendHealth.message}
         currentUser={currentUser}
-        currentUserStatus={isUserLoading ? '正在读取当前用户' : currentUserError || creditError || `剩余额度：${creditBalance?.balance ?? '读取中'} credits`}
+        currentUserStatus={isUserLoading ? '正在读取当前用户' : currentUserError || creditError || `剩余额度：${creditBalance?.balance ?? '读取中'} 算力点`}
         onSignOut={handleSignOut}
         isChecking={backendHealth.status === 'checking'}
         onRefresh={refreshBackendHealth}
         onClose={() => setIsSettingsOpen(false)}
+      />
+      <ContinuousEditLauncherModal
+        isOpen={isContinuousEditLauncherOpen}
+        currentCanvasImage={currentCanvasImage}
+        currentCanvasLabel={currentCanvasLabel}
+        onStartSession={handleStartContinuousEdit}
+        onClose={() => setIsContinuousEditLauncherOpen(false)}
       />
     </div>
   );

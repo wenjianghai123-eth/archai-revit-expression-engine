@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Box, Camera, CheckCircle2, ImageIcon, QrCode, Sparkles, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Anchor, Box, Camera, CheckCircle2, Compass, ImageIcon, Lock, QrCode, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
   AssetModel,
   GenerationConfig,
   GenerationHistoryItem,
   GenerationProvider,
   GenerationStep,
+  Model3DStudioHandoff,
   PanoramaCapturePayload,
   PanoramaRecord,
   SecondaryEditAction,
@@ -48,6 +49,7 @@ interface PanoramaQuickRenderPanelProps {
   onGenerate: () => void;
   onHistoryRecord?: (record: GenerationHistoryItem) => void;
   onSecondaryEditResult?: (resultId: string, action: SecondaryEditAction) => void;
+  onSwitchToPerspective?: (handoff: Model3DStudioHandoff) => void;
 }
 
 interface PanoramaRenderResult {
@@ -123,6 +125,7 @@ export function PanoramaQuickRenderPanel({
   onUpdateInputImage,
   onGenerate,
   onHistoryRecord,
+  onSwitchToPerspective,
 }: PanoramaQuickRenderPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const panoramaFileInputRef = useRef<HTMLInputElement>(null);
@@ -245,9 +248,13 @@ export function PanoramaQuickRenderPanel({
       panoramaQuality: slot.capture.panoramaQuality || panoramaQuality,
       panoramaChangeStrength,
       panoramaCapture: slot.capture,
+      modelStyleAnchorAssetId: config.modelStyleAnchorAssetId,
+      modelStyleAnchorUrl: config.modelStyleAnchorUrl,
+      modelStyleAnchorLabel: config.modelStyleAnchorLabel,
+      modelConsistencyLock: config.modelStyleAnchorAssetId ? (config.modelConsistencyLock !== false) : undefined,
       ...buildPanoramaReferenceConfig(sourceAssetId, slotReferences, panoramaReferenceStrength),
     });
-  }, [onUpdateConfig, onUpdateInputImage, panoramaChangeStrength, panoramaQuality, panoramaReferenceStrength]);
+  }, [config.modelConsistencyLock, config.modelStyleAnchorAssetId, config.modelStyleAnchorLabel, config.modelStyleAnchorUrl, onUpdateConfig, onUpdateInputImage, panoramaChangeStrength, panoramaQuality, panoramaReferenceStrength]);
 
   const submitSlotForGeneration = useCallback((slotIndex: number): boolean => {
     const slot = slots.find(item => item.slotIndex === slotIndex);
@@ -315,11 +322,26 @@ export function PanoramaQuickRenderPanel({
       .then(records => {
         const nextModels = records.map(record => mapModelAssetRecord(record));
         setModels(nextModels);
-        setModel(current => current || nextModels.find(item => item.previewable) || nextModels[0] || null);
+        setModel(current => {
+          if (current) return current;
+          if (config.sourceModelAssetId) {
+            const matched = nextModels.find(item => item.id === config.sourceModelAssetId);
+            if (matched) return matched;
+          }
+          return nextModels.find(item => item.previewable) || nextModels[0] || null;
+        });
       })
       .catch(error => setMessage(error instanceof Error ? error.message : '模型资产加载失败。'))
       .finally(() => setIsLoadingModels(false));
   }, []);
+
+  useEffect(() => {
+    if (!config.sourceModelAssetId || models.length === 0) return;
+    const matched = models.find(item => item.id === config.sourceModelAssetId);
+    if (matched && model?.id !== matched.id) {
+      setModel(matched);
+    }
+  }, [config.sourceModelAssetId, model?.id, models]);
 
   useEffect(() => {
     const key = getPanoramaSlotStorageKey(projectId, model?.id || UPLOADED_PANORAMA_SLOT_MODEL_ID);
@@ -984,9 +1006,43 @@ export function PanoramaQuickRenderPanel({
         }}
       />
 
-      <section className="workspace-surface min-w-0 flex-1 overflow-y-auto p-4 custom-scrollbar">
-        <div className="grid min-h-full gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <section className="workspace-surface min-w-0 flex-1 overflow-y-auto p-3 md:p-4 custom-scrollbar">
+        <div className="grid min-h-full gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
           <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            {onSwitchToPerspective ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2">
+                <div data-testid="studio-3d-mode-switcher" className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-xs font-black">
+                  <button
+                    type="button"
+                    onClick={() => onSwitchToPerspective({
+                      sourceModelAssetId: model?.id || config.sourceModelAssetId,
+                      modelStyleAnchorAssetId: config.modelStyleAnchorAssetId,
+                      modelStyleAnchorUrl: config.modelStyleAnchorUrl,
+                      modelStyleAnchorLabel: config.modelStyleAnchorLabel,
+                      modelConsistencyLock: config.modelConsistencyLock,
+                      renderStyle: config.renderStyle,
+                      atmosphere: config.atmosphere,
+                      lighting: config.lighting,
+                      customPrompt: config.customPrompt,
+                    })}
+                    className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-slate-600 transition hover:bg-white hover:text-slate-950"
+                  >
+                    <Box className="h-3.5 w-3.5" />
+                    透视机位（白模四视角）
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-white shadow-sm">
+                    <Compass className="h-3.5 w-3.5" />
+                    360° 漫游全景
+                  </span>
+                </div>
+                {config.modelStyleAnchorAssetId && config.modelConsistencyLock !== false ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-1 text-[11px] font-bold text-indigo-800">
+                    <Lock className="h-3 w-3" />
+                    已继承白模主视觉锚点
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
               <div>
                 <p className="text-sm font-bold text-slate-950">漫游预览</p>
@@ -1067,7 +1123,72 @@ export function PanoramaQuickRenderPanel({
             </div>
           </div>
 
-          <aside className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm xl:max-h-[calc(100vh-112px)] xl:overflow-y-auto custom-scrollbar">
+          <aside className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:max-h-[calc(100vh-92px)] lg:overflow-y-auto custom-scrollbar">
+            <div
+              data-testid="panorama-style-anchor-card"
+              className={`rounded-xl border p-3 text-xs ${
+                config.modelStyleAnchorAssetId
+                  ? 'border-indigo-200 bg-indigo-50/80 text-indigo-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              {config.modelStyleAnchorAssetId ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    {config.modelStyleAnchorUrl ? (
+                      <img
+                        src={resolveAssetUrl(config.modelStyleAnchorUrl)}
+                        alt="继承的主视觉锚点"
+                        className="h-11 w-14 shrink-0 rounded-lg border border-indigo-200 object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
+                        <Anchor className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1 text-[11px] font-black text-indigo-800">
+                        <Lock className="h-3 w-3 shrink-0" />
+                        已继承白模主视觉锚点
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-indigo-700">
+                        {config.modelStyleAnchorLabel || '主视角定调图'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig({
+                        modelStyleAnchorAssetId: undefined,
+                        modelStyleAnchorUrl: undefined,
+                        modelStyleAnchorLabel: undefined,
+                        modelConsistencyLock: false,
+                      })}
+                      className="rounded-lg p-1 text-indigo-500 hover:bg-white hover:text-rose-600"
+                      title="取消锚点继承"
+                      aria-label="取消锚点继承"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-bold text-indigo-900">
+                    <input
+                      type="checkbox"
+                      checked={config.modelConsistencyLock !== false}
+                      onChange={event => onUpdateConfig({ modelConsistencyLock: event.currentTarget.checked })}
+                      className="h-3.5 w-3.5 rounded border-indigo-300 text-indigo-600"
+                    />
+                    <span>渲染 360° 全景时锁定一致材质与光影色温</span>
+                  </label>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2">
+                  <Anchor className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                  <p className="text-[11px] leading-4 text-slate-500">
+                    在「透视机位（白模四视角）」将满意的效果图设为<span className="font-bold text-slate-700">主视觉锚点</span>后切回此处，360° 全景将自动继承一致材质与光影。
+                  </p>
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950 text-white">
                 <Camera className="h-5 w-5" />

@@ -165,7 +165,23 @@ function buildPrompt(input: GenerateImageInput): string {
   }
 
   if (input.mode === 'model-render' || input.mode === 'panorama-roam-render') {
+    const hasPanoramaAnchor = input.mode === 'panorama-roam-render'
+      && Boolean(input.config.modelStyleAnchorAssetId)
+      && input.config.modelConsistencyLock !== false
+      && (input.referenceImageDataUrls?.length || 0) > 0;
+    const anchorConsistencyBlock = input.mode === 'model-render' && (input.referenceImageDataUrls?.length || 0) > 0
+      ? [
+          'Image 1 is the target 3D white-model perspective view whose geometry, camera angle, and composition MUST be strictly preserved.',
+          'Image 2 is the Master Visual Anchor from another viewpoint of the EXACT SAME architectural project. Strictly unify materials, surface textures, lighting temperature, sky/atmosphere, and rendering style with Image 2 while keeping Image 1 viewpoint and geometry.',
+        ]
+      : hasPanoramaAnchor
+        ? [
+            'Image 1 is the source 2:1 equirectangular 360 panorama whose geometry, horizon, and seamless wrap MUST be strictly preserved.',
+            'Image 2 is the Master Visual Anchor from a perspective rendering of the EXACT SAME architectural project. Strictly inherit Image 2 material palette, lighting color temperature, and rendering atmosphere across the 360 panorama.',
+          ]
+        : [];
     return [
+      ...anchorConsistencyBlock,
       input.prompt,
       'Do not add text, watermarks, labels, borders, or UI elements.',
     ].filter(Boolean).join('\n');

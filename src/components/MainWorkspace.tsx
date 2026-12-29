@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { GenerationConfig, GenerationHistoryItem, GenerationProvider, GenerationRunStateOverride, GenerationStep, MaterialAsset, MaterialTexture, ReferenceImage, ResultSendTargetStep, SecondaryEditAction, StepState, UploadedImage, type MaskWorkflowMode, type MaterialReplacementMode as StructuredMaterialReplacementMode, type MaterialReplacementTargetScope, type SelectionMode } from '../types';
+import { GenerationConfig, GenerationHistoryItem, GenerationProvider, GenerationRunStateOverride, GenerationStep, MaterialAsset, MaterialTexture, Model3DStudioHandoff, ReferenceImage, ResultSendTargetStep, SecondaryEditAction, StepState, UploadedImage, type MaskWorkflowMode, type MaterialReplacementMode as StructuredMaterialReplacementMode, type MaterialReplacementTargetScope, type SelectionMode } from '../types';
 import { createLocalPreviewImage, createUploadedImage, hydrateUploadedImageDataUrl, revokeUploadedImagePreview, validateImageFile } from '../utils/file';
 import { getImageAsset, getProject, uploadImageAsset } from '../lib/api';
 import { GenerationStatusPanel } from './workspace/GenerationStatusPanel';
@@ -17,6 +17,7 @@ import { FreeReferenceImagePanel } from './FreeReferenceImagePanel';
 import { ImagePolishPanel } from './ImagePolishPanel';
 import { FloorPlanRegionPanel } from './FloorPlanRegionPanel';
 import { UploadErrors, UploadTarget, ViewModeOption } from './workspace/workspaceTypes';
+import { useClipboardImagePaste } from '../hooks/useClipboardImagePaste';
 import { getUploadedImageSrc, isLocalInpaintingStep, maxFurnitureReferences, maxMaterialTextures, readGenerationStatusLabel } from './workspace/workspaceUtils';
 import { IMAGE_UPLOAD_ACCEPT, readImageTypeUploadError } from '../utils/imageValidation';
 import {
@@ -64,7 +65,7 @@ interface WorkspaceProps {
   onUpdateMaterialTextures: (textures: MaterialTexture[]) => void;
   onUpdateFurnitureReferences: (references: ReferenceImage[]) => void;
   onUpdateMaskImage: (maskDataUrl: string | null, useFullImage: boolean, feather?: number, protectionMaskDataUrl?: string | null, expansion?: number, hasValidMaskPixels?: boolean) => void;
-  onGenerate: (stateOverride?: GenerationRunStateOverride) => void;
+  onGenerate: (stateOverride?: GenerationRunStateOverride) => void | Promise<unknown>;
   onRegenerate: () => void;
   onCancelGeneration: () => void;
   onSelectGenerationResult: (resultId: string) => void;
@@ -78,6 +79,7 @@ interface WorkspaceProps {
   onNextStep: () => void;
   onReset: () => void;
   onHistoryRecord?: (record: GenerationHistoryItem) => void;
+  onSwitch3DStudioMode?: (target: 'perspective' | 'panorama', handoff: Model3DStudioHandoff) => void;
   backendProvider: GenerationProvider | null;
   isCreditsInsufficient: boolean;
   providerUnavailableReason?: string | null;
@@ -112,6 +114,7 @@ export function MainWorkspace({
   onNextStep,
   onReset,
   onHistoryRecord,
+  onSwitch3DStudioMode,
   backendProvider,
   isCreditsInsufficient,
   providerUnavailableReason = null,
@@ -531,7 +534,18 @@ export function MainWorkspace({
     else furnitureReferenceFileRef.current?.click();
   };
 
-  const handleFileSelected = async (target: UploadTarget, fileList: FileList | null) => {
+  useClipboardImagePaste({
+    enabled: !isFreeReferenceImageStep
+      && !isImagePolishStep
+      && !isModelSnapshotStep
+      && !isPanoramaQuickRenderStep
+      && !isObjectInsertStep,
+    onPasteImage: file => {
+      void handleFileSelected('input', [file]);
+    },
+  });
+
+  const handleFileSelected = async (target: UploadTarget, fileList: FileList | File[] | null) => {
     if (target === 'texture') {
       await handleTextureFiles(fileList);
       return;
@@ -636,7 +650,7 @@ export function MainWorkspace({
     }
   };
 
-  const handleFurnitureReferenceFiles = async (fileList: FileList | null) => {
+  const handleFurnitureReferenceFiles = async (fileList: FileList | File[] | null) => {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
@@ -692,7 +706,7 @@ export function MainWorkspace({
     }
   };
 
-  const handleTextureFiles = async (fileList: FileList | null) => {
+  const handleTextureFiles = async (fileList: FileList | File[] | null) => {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
@@ -990,7 +1004,7 @@ export function MainWorkspace({
           onSecondaryEditResult={onSecondaryEditResult}
           onSendResultToStep={onSendResultToStep}
           onSetViewMode={onSetViewMode}
-          onNextStep={onGenerate}
+          onNextStep={onNextStep}
           onReset={onReset}
           showResultViewer={false}
           className="max-h-[65vh] lg:max-h-none"
@@ -1005,37 +1019,25 @@ export function MainWorkspace({
         <Suspense fallback={<ModelWorkspaceLoading label="正在加载白模快渲工作区…" />}>
           <ModelSnapshotRenderPanel
             state={state}
+            previewImage={previewImage}
+            originalImageUrl={originalImageUrl}
+            resultOptions={resultOptions}
+            selectedResultId={selectedResult?.id || null}
+            canGenerate={Boolean(state.inputImage) && !state.isGenerating && !isCreditsInsufficient}
+            disabledReason={generateDisabledReason}
+            projectName={projectName || selectedProjectId || 'archai-project'}
             onUpdateConfig={onUpdateConfig}
             onUpdateInputImage={onUpdateInputImage}
             onGenerate={onGenerate}
+            onCancelGeneration={onCancelGeneration}
+            onSelectGenerationResult={onSelectGenerationResult}
+            onToggleGenerationFavorite={onToggleGenerationFavorite}
+            onSecondaryEditResult={onSecondaryEditResult}
+            onSendResultToStep={onSendResultToStep}
+            onReset={onReset}
+            onSwitchToPanorama={onSwitch3DStudioMode ? handoff => onSwitch3DStudioMode('panorama', handoff) : undefined}
           />
         </Suspense>
-        <GenerationStatusPanel
-          step={step}
-          state={state}
-          title={resultPanelTitle}
-          statusLabel={statusLabel}
-          elapsedSeconds={elapsedSeconds}
-          canGenerate={Boolean(state.inputImage) && !state.isGenerating && !isCreditsInsufficient}
-          disabledReason={generateDisabledReason}
-          previewImage={previewImage}
-          originalImageUrl={originalImageUrl}
-          resultOptions={resultOptions}
-          selectedResultId={selectedResult?.id || null}
-          viewModeOptions={viewModeOptions}
-          topPanels={null}
-          projectName={projectName || selectedProjectId || 'archai-project'}
-          onGenerate={onGenerate}
-          onRegenerate={onRegenerate}
-          onCancelGeneration={onCancelGeneration}
-          onSelectGenerationResult={onSelectGenerationResult}
-          onToggleGenerationFavorite={onToggleGenerationFavorite}
-          onSecondaryEditResult={onSecondaryEditResult}
-          onSendResultToStep={onSendResultToStep}
-          onSetViewMode={onSetViewMode}
-          onNextStep={onGenerate}
-          onReset={onReset}
-        />
       </div>
     );
   }
@@ -1055,6 +1057,7 @@ export function MainWorkspace({
             onGenerate={onGenerate}
             onHistoryRecord={onHistoryRecord}
             onSecondaryEditResult={onSecondaryEditResult}
+            onSwitchToPerspective={onSwitch3DStudioMode ? handoff => onSwitch3DStudioMode('perspective', handoff) : undefined}
           />
         </Suspense>
       </div>
